@@ -1,7 +1,8 @@
 -- The token vault's deployable file: svm-antt's ELF writer applied to the compiled `tokens` program.
 -- `tools/emit OUT.so src/TokElf.antt tokElf` evaluates it with `antt nf` and writes the bytes.
+-- (`[]` and `◌∷◌` are imported so that `antt nf` prints the list with the short names tools/emit reads.)
 from Prim.Native.Nat use ℕ
-from std.List use List
+from std.List use List, [], ◌∷◌
 from svm.sBPF.Elf use elf
 from cold.Lang use compileC
 from cold.TokVault use tokens
