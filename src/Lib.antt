@@ -5,3 +5,4 @@ pub mod CompileC
 pub mod Wots
 pub mod Vault
 pub mod Elf
+pub mod Chain

@@ -1,0 +1,117 @@
+-- The inner loop of the verifier computes `walk` (cold.Wots): the 255-step loop `cloop 255 12 stepC`,
+-- run on locals holding vk (20..23), the digit (10), the tweak base (11) and a chain value (25..27),
+-- leaves in 25..27 the chain walked from that digit to the end, and changes no local outside
+-- 12 and 24..28.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use le
+from svm.Account use Db, Res, ok, err, bind
+from svm.Runtime.Pda use Sha
+from svm.sBPF.Isa use wadd
+from svm.sBPF.Prog use Env, Loc, PS, setL, iterL
+from cold.Lang use CProg, execC, vals, set4, hashL, K64, w0, w1, w2
+from cold.Vault use stepC
+from cold.Wots use F, walk, K192, K256
+
+-- the locals the loop leaves alone: all but 12 and 24..28
+abbrev pub Out : ℕ → Bool
+Out k = ltb k 12 || ((ltb 12 k && ltb k 24) || ltb 28 k)
+
+-- the chain value held in locals 25..27, and vk in 20..23
+abbrev pub xOf : Loc → ℕ
+xOf L = L 25 + K64 * (L 26 + K64 * L 27)
+abbrev pub vkOf : Loc → ℕ
+vkOf L = L 20 + K64 * (L 21 + K64 * (L 22 + K64 * L 23))
+
+-- the three chain words are u64
+abbrev pub Wd : Loc → Type 0
+Wd L = (L 25 < K64) × (L 26 < K64) × (L 27 < K64)
+
+-- ---- one step, on the locals
+abbrev pub twOf : Loc → ℕ
+twOf L = wadd (L 11) (L 12)
+
+abbrev pub hitL : Sha → Loc → Loc
+hitL S L = set4 (setL L 24 (twOf L)) 25 (hashL S (setL L 24 (twOf L)) 20 8)
+
+abbrev pub stepL : Sha → Loc → Loc
+stepL S L = cond (leb (L 10) (L 12)) (hitL S L) L
+
+pub step-exec : (S : Sha) (e : Env) (db : Db) (L : Loc) → execC S e stepC (db, L) ≡ ok (db, stepL S L)
+unfolding execC svm.sBPF.Prog.exec svm.sBPF.Prog.ev svm.sBPF.Prog.binop svm.sBPF.Prog.b2n
+step-exec S e db L = go (leb (L 10) (L 12)) refl
+  where
+    go : (b : Bool) → leb (L 10) (L 12) ≡ b → execC S e stepC (db, L) ≡ ok (db, stepL S L)
+    go true h = rw h refl
+    go false h = rw h refl
+
+pub hit-keep : (S : Sha) (L : Loc) (k : ℕ) → Out k ≡ true → hitL S L k ≡ L k
+unfolding setL
+hit-keep S L k h = grind
+
+pub step-keep : (S : Sha) (L : Loc) (k : ℕ) → Out k ≡ true → stepL S L k ≡ L k
+step-keep S L k h = go (leb (L 10) (L 12)) refl
+  where
+    go : (b : Bool) → leb (L 10) (L 12) ≡ b → stepL S L k ≡ L k
+    go true e = rw e (hit-keep S L k h)
+    go false e = rw e refl
+
+-- the 64 hashed bytes are vk ‖ tweak ‖ x
+pub hit-in : (L : Loc) → vals (setL L 24 (twOf L)) 20 8 ≡ vkOf L + K256 * (twOf L + K64 * xOf L)
+unfolding vals setL
+hit-in L = omega
+
+pub radix3 : (h : ℕ) → w0 h + K64 * (w1 h + K64 * (w2 h + K64 * 0)) ≡ h % K192
+radix3 h = omega
+
+pub hit-x : (S : Sha) (L : Loc) → xOf (hitL S L) ≡ F S (vkOf L) (twOf L) (xOf L)
+unfolding setL vals
+hit-x S L = rw (hit-in L) (radix3 (S.h (le 64 (vkOf L + K256 * (twOf L + K64 * xOf L)))))
+
+pub hit-wd : (S : Sha) (L : Loc) → Wd (hitL S L)
+unfolding setL
+hit-wd S L = (omega, omega, omega)
+
+pub step-x : (S : Sha) (L : Loc) (j : ℕ) → L 12 ≡ j
+  → xOf (stepL S L) ≡ cond (leb (L 10) j) (F S (vkOf L) (wadd (L 11) j) (xOf L)) (xOf L)
+step-x S L j ej = go (leb (L 10) (L 12)) refl
+  where
+    go : (b : Bool) → leb (L 10) (L 12) ≡ b → xOf (stepL S L) ≡ cond (leb (L 10) j) (F S (vkOf L) (wadd (L 11) j) (xOf L)) (xOf L)
+    go true e = rw (e, ← ej, e) (hit-x S L)
+    go false e = rw (e, ← ej, e) refl
+
+pub step-wd : (S : Sha) (L : Loc) → Wd L → Wd (stepL S L)
+step-wd S L w = go (leb (L 10) (L 12)) refl
+  where
+    go : (b : Bool) → leb (L 10) (L 12) ≡ b → Wd (stepL S L)
+    go true e = rw e (hit-wd S L)
+    go false e = rw e w
+
+-- ==== THE CHAIN LOOP ====
+pub chain-loop : (S : Sha) (e : Env) (db : Db) (f j : ℕ) (L : Loc) → L 12 ≡ j → j + f ≡ 255 → Wd L
+  → (L' : Loc) × (iterL (λ t. execC S e stepC t) 255 12 f (db, L) ≡ ok (db, L'))
+    × (xOf L' ≡ walk S (vkOf L) (L 11) (L 10) f j (xOf L))
+    × ((k : ℕ) → Out k ≡ true → L' k ≡ L k) × Wd L'
+unfolding iterL walk
+chain-loop S e db zero j L ej ef w = (L, refl, refl, (λ k o. refl), w)
+chain-loop S e db (suc f) j L ej ef w =
+  let jl : j < 255 = omega in
+  let L1 = stepL S L in
+  let L2 = setL L1 12 (wadd (L1 12) 1) in
+  let k12 : L1 12 ≡ j = step-keep S L 12 refl ∙ ej in
+  let e2 : L2 12 ≡ suc j = unfold setL in rw k12 (unfold wadd in omega) in
+  let kp : (k : ℕ) → Out k ≡ true → L2 k ≡ L k = λ k o. unfold setL in go-k k o in
+  let w2 : Wd L2 = unfold setL in step-wd S L w in
+  let ih = chain-loop S e db f (suc j) L2 e2 omega w2 in
+  let it : iterL (λ t. execC S e stepC t) 255 12 (suc f) (db, L) ≡ iterL (λ t. execC S e stepC t) 255 12 f (db, L2) =
+    rw (ej, svm.Account.ltb-of-lt jl, step-exec S e db L) refl in
+  let vk2 : vkOf L2 ≡ vkOf L = rw (kp 20 refl, kp 21 refl, kp 22 refl, kp 23 refl) refl in
+  let x2 : xOf L2 ≡ cond (leb (L 10) j) (F S (vkOf L) (wadd (L 11) j) (xOf L)) (xOf L) = unfold setL in step-x S L j ej in
+  (ih.0, it ∙ ih.1,
+   ih.2 ∙ rw (vk2, kp 11 refl, kp 10 refl, x2) refl,
+   (λ k o. ih.3 k o ∙ kp k o), ih.4)
+  where
+    go-k : (k : ℕ) → Out k ≡ true → cond (eqb k 12) (wadd (stepL S L 12) 1) (stepL S L k) ≡ L k
+    go-k k o = rw ((native.Bool.eqb-eq-false_iff k 12).1 (λ z. absurd (let q = rw z at o in cc))) (step-keep S L k o)
