@@ -1,6 +1,6 @@
 # Token vaults: design
 
-Status: design, written before the code. This file says what is built, what is proved and what is trusted.
+Status: built and proved (branch `tokens`). This file was written before the code as the design; it now says what is built, what is proved and what is trusted.
 
 ## Goal
 
@@ -23,7 +23,7 @@ The token vault reuses the SOL vault's shape: a 56-byte account owned by `coldto
 
 | bytes | field |
 |---|---|
-| `[0, 8)` | magic `coldtok1` (different from the SOL vault's `coldvlt1`) |
+| `[0, 8)` | magic `coldtkv1` (different from the SOL vault's `coldvlt1`; the signed message's tag is `coldtok1`) |
 | `[8, 16)` | counter, u64 LE |
 | `[16, 48)` | commitment (the WOTS public key, 32 bytes) |
 | `[48, 56)` | bump of the authority PDA, u64 LE (only its low byte is a seed) |
@@ -79,27 +79,36 @@ If the Token program refuses (wrong mint, the source is not owned by the authori
 
 ## What is proved
 
-As for the SOL vault, statements are about `runC S e tokens db`, the program's result on instruction `e.ix` and accounts `db`. Planned theorems (module `cold.TokRules`):
+Every theorem below is admitted by `antt check` with no holes and no axioms (the library: 22 modules, 302 declarations). As for the SOL vault, statements are about `runC S e tokens db`, the program's result on instruction `e.ix` and accounts `db`, and assume account keys below 2^256 (`KeysOk`). Three rules also assume that the program's own id is not the Token program's id (`e.ix.prog ≠ TOKEN_PROGRAM`, true for any deployment).
 
-| rule | in plain words |
-|---|---|
-| T-bytes | The sBPF code `compileC tokens` (the `.text` of the deployed file) halts on every input meeting svm-antt's hypotheses. It either returns 0 with exactly the accounts `runC` computes (and those obey the rules below), or returns `runC`'s error code, or the transaction is aborted inside the CPI (then the runtime reverts everything). |
-| T-a | A token spend succeeds only if `wotsOk` accepts the signature, against the stored commitment and at the stored counter, on exactly (vault, mint, source, destination, amount, next commitment, counter). |
-| T-b | On success the result is: the vault's counter + 1 and commitment := next, then exactly one CPI: program = the classic Token program, instruction `TransferChecked(amount, decimals)` on `[source (w), mint, destination (w), authority (signer)]`, with Agave's CPI boundary (`svm.Cpi.invoke`). With the Token model: the source's token amount drops by exactly `amount`, the destination's rises by exactly `amount`, and every other account is unchanged. |
-| T-c | A failed run changes nothing. |
-| T-d | No re-init; a spend needs an initialized vault. |
-| T-e | A spend raises the counter by exactly 1 and stores a commitment different from the old one, so a signed message is never accepted twice. |
-| T-f | The program never moves lamports: on any success every account keeps its lamports. |
-| SOL unchanged | `cold.Vault.vault` and its ELF are untouched (same sha256), and `cold.Cert.coldrattle` and rules a–f are re-checked with their old statements. |
+| rule | theorem | in plain words |
+|---|---|---|
+| T-bytes | `cold.TokCert.coldtokens` | The sBPF code `compileC tokens` (the `.text` of `coldtokens.so`) either halts or faults in its CPI. If it halts, it returns 0 with exactly the accounts `runC` computes, and those are an init or a token spend as below (`TokOutcome`), or it returns `runC`'s error code. A fault aborts the transaction (the runtime reverts everything). |
+| T-a | `cold.TokRules.rule-T-a-signature` | A token spend succeeds only if `wotsOk` accepts the signature, against the stored commitment and at the stored counter, on exactly (vault, mint, source, destination, amount, next commitment, counter). |
+| T-b | `cold.TokRules.rule-T-b-vault` | Whatever the callee does: the vault account ends with counter + 1 and the next commitment, keeps its owner, and loses no lamports (Agave's CPI boundary, `svm.Cpi.invoke`). |
+| T-c | `cold.TokRules.rule-T-c-tokens` | With the Token program as the callee: the source token account loses exactly `amount` tokens and the destination gains exactly `amount`. Both are Token accounts, the source holds the signed mint (account 2), and its owner field is account 4 (the authority). Every account other than the vault, the source and the destination is unchanged. |
+| T-d | `cold.TokRules.rule-T-d-failure` | A failed run changes nothing: the runtime's commit keeps the accounts. |
+| T-e | `cold.TokRules.rule-T-e-no-reinit`, `rule-T-e-spend-needs-init` | A success on an initialized vault was a spend, never an init. A spend needs an initialized vault. |
+| T-f | `cold.TokRules.rule-T-f-counter` | A spend raises the counter by exactly 1 and stores a commitment different from the old one, so a signed message is never accepted twice. |
+| T-g | `cold.TokRules.rule-T-g-spend-lamports`, `rule-T-g-init-lamports` | No lamports move: after a token spend (with the Token program as the callee) or an init, every account keeps its lamports. |
+| SOL unchanged | `cold.Cert.coldrattle`, `cold.Rules.*` | The SOL vault program and its ELF are untouched (sha256 `d7336a3f…c6e4`); its certificate and rules a–f are re-checked with their old statements. |
+
+Behind them:
+
+* `cold.TokRules.tokens-ok`: any success is an init (`TInitOk`: every check passed, `db' = TInited e db`) or a token spend (`TokSpendOk`: every check passed, the signature verified, and `db'` is the result of `svm.Cpi.invoke` of the `TransferChecked` instruction `TIx` on the updated vault `Upd e db C`).
+* `cold.TokSpend.spendT-ok`, `checksT-ok`, `msgT-ok`, `cpiT-ok`: the spend, step by step. The verifier is the SOL vault's, with its proof `cold.Spend.verify-ok`, unchanged.
+* `cold.CpiBlock.cp-cpi`: the compiled `cpi` statement is correct under `HostCpi`. `cold.CompileC.compileT-ok`: the compiler theorem with the third outcome, "faulted", possible only in a program that contains a `cpi`.
+* `cold.TokCert.keepsT`: the Token model keeps every account's length, owner, executable flag and lamports, which the compiler theorem needs from the callee.
 
 ## What is trusted (new)
 
 | part | what is trusted |
 |---|---|
 | `HostCpi` | The `sol_invoke_signed_c` syscall either aborts the transaction, or reads the request from memory the way Agave's C ABI lays it out (svm-antt's `svm.Runtime.CpiDecode.decodeC`), runs it with Agave's CPI account rules (`svm.Cpi.invoke`), writes the resulting accounts back into the input region, sets r0 = 0 and changes nothing else. Like `HostSha`, it is stated once, as a hypothesis on the host. That the compiled code lays the request out right is proved (svm-antt's `cpPre-ok` and `dec-ok`), not trusted. |
-| Token program | A CPI to the classic Token program behaves as svm-antt's model `svm.Spl.tokenProgram` (TransferChecked; other instructions are not used). The model's checks follow SPL's, but their order and error codes are not checked against SPL. |
+| Token model | svm-antt's `svm.Spl.tokenProgram` models TransferChecked (other instructions are not used). The model's checks follow SPL's, but their order and error codes are not checked against SPL. |
 | PDA signing | As in svm-antt, PDA derivation is not modelled: the CPI's signer is the account marked signer in the metas. Agave grants that flag only to the PDA of the CPI's seeds, which are `[vault key, bump]` in the program text. |
-| abort | A CPI the runtime refuses ends the theorem's run as "aborted"; that the runtime then reverts the whole transaction is Agave's rule, not proved here. |
+| `TokenCallee` | The callee of every CPI is the classic Token program as svm-antt models it (`svm.Spl.tokenProgram`). The program itself only ever invokes account 5 after checking it is the classic Token program. Rules T-c and T-g and the certificate use it; T-a, T-b, T-d, T-e and T-f hold for any callee. |
+| abort | A CPI the runtime refuses ends the theorem's run as "faulted"; that the runtime then reverts the whole transaction is Agave's rule, not proved here. |
 
 Everything in the SOL vault's trusted base (AnTT, svm-antt's model, `WfX`, `CfgOk`, `HostOk`, `HostSha`, the abstract SHA-256, the ELF writer) is trusted here too.
 
@@ -107,12 +116,13 @@ Everything in the SOL vault's trusted base (AnTT, svm-antt's model, `WfX`, `CfgO
 
 `cold.Lang.CProg` gets one more statement, `cpi pid metas data seeds`. Its semantics is svm-antt's Prog `invoke`, and it compiles to svm-antt's `cpInvoke` (the SolInstruction, metas, infos, data and seeds written into the frame, then `sol_invoke_signed_c`). Its proof `cold.CpiBlock.cp-cpi` is svm-antt's `cpPre-ok` (the code before the syscall), then the syscall under `HostCpi`, using svm-antt's `dec-ok` and `cix-eq` to show the decoded request is exactly the Prog invoke's.
 
-The compiler theorem's failure case gets a third outcome, "aborted", which can only happen in a program that contains a `cpi` (`hasCpi p ≡ true`). The SOL vault has none (`refl`), so its certificate keeps its old statement and needs no new hypothesis. Loop bodies may not contain a `cpi` (`wfC`).
+The compiler theorem's failure case gets a third outcome, "faulted" (the transaction is aborted), which can only happen in a program that contains a `cpi` (`hasCpi p ≡ true`). The SOL vault has none (`refl`), so its certificate keeps its old statement and needs no new hypothesis. Loop bodies may not contain a `cpi` (`wfC`).
 
 ## Tests
 
-* LiteSVM (CI only): a real mint, the authority's token account, init, token deposit, token spend, replay refused, a changed amount / destination / mint / source refused by the signature check, a wrong Token program id refused, Token-2022 refused, a source not owned by the authority refused by the Token program, the SOL vault scenario unchanged, and randomized spends checked against a Python reference (`tools/wots.py`).
-* Edgenet (only after the user says yes): deploy `coldtokens` under a new program id, create a test mint, deposit, token spend, refused replay; evidence in `evidence/edgenet/`.
+* LiteSVM, in CI (`build.yml`, `tools/wots.py scenario-tokens`, `tools/harness`): 57 steps on real SPL mints (a 6-decimal "usdc" and a 9-decimal "other"), loaded with LiteSVM's own Token program. Init, a wrong init length, re-init; SPL deposits to the authority's token accounts; token spends of both mints from one vault, a zero-amount spend; a flipped signature bit, a changed amount / destination / mint / source / next commitment, another key's signature and a SOL-vault signature over the same fields, all refused by the signature check (error 14); Token-2022 and a fake token program refused (15); source = destination, key reuse, a wrong length, a read-only source, 5 accounts, a vault of another program; a wrong authority refused by the runtime (`PrivilegeEscalation`); the Token program's own refusals (wrong owner, insufficient funds, wrong mint); replays refused; then 24 random spends (seed 20261219) checked against the Python reference model. The SOL vault's 24-step scenario still runs unchanged on its unchanged ELF.
+* Numbers: `coldtokens.so` is 83,776 bytes, sha256 `5446ad216fcf9db168f0e1d597c20596e47b228e4f297bf6176e9be8658ec695`. A token spend is 1,265 bytes as a legacy transaction (the harness allows 4,096, the v2 format) and uses about 0.70–0.83 M compute units, like a SOL spend (the verifier dominates).
+* Edgenet: not yet deployed (it needs the user's go-ahead).
 
 ## Out of scope
 

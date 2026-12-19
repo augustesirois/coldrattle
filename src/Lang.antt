@@ -1,4 +1,5 @@
--- CProg: svm-antt's handler language `Prog`, plus one statement it lacks, a SHA-256 hash.
+-- CProg: svm-antt's handler language `Prog`, plus one statement it lacks, a SHA-256 hash, and a CPI
+-- statement usable outside loops.
 --
 -- svm-antt (aeyakovenko/svm-antt) proves its compiler `compile : Prog → List Insn` correct once,
 -- for every well-formed Prog (`svm.sBPF.Prologue.compile-ok`). Prog has no hash statement, and a
@@ -8,6 +9,9 @@
 --     the same instruction shapes as svm-antt's (so its loop lemmas `lp-head`, `lp-tail` apply);
 --   * `sha d s n` hashes the 8n bytes of locals s .. s+n-1 (little-endian words) with the
 --     `sol_sha256` syscall and stores the 32-byte result in locals d .. d+3.
+--   * `cpi pid ms ds sd` is Prog's `invoke` (a cross-program invocation), compiled to svm-antt's
+--     `cpInvoke` and proved by cold.CpiBlock.cp-cpi under the host hypothesis `HostCpi`; it may not
+--     appear in a loop body (`wfC`).
 -- The hash is a parameter `S : svm.Runtime.Pda.Sha` (the same abstract SHA-256 svm-antt uses for
 -- program-derived addresses). Nothing here assumes anything about it but `S.h a < 2^256`.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌

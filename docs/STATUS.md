@@ -11,6 +11,11 @@ Last updated 2026-12-19.
 | M5: docs | done | `README.md` |
 | M5 stretch: devnet deploy | blocked by devnet: its sBPF v3 feature is inactive | `deploy-devnet.yml`, run 50465792589 |
 | Edgenet deploy and live vault | done (Edgenet is a test network, wiped around 2026-12-24) | `deploy-edgenet.yml`, run 50467293323; program `HmG7PP33…T8up`; `evidence/edgenet/README.md` |
+| T1: token vault design | done | `docs/TOKENS.md` |
+| T2: proved `cpi` statement, SOL vault unchanged | done | `cold.CpiBlock.cp-cpi`, `cold.CompileC.compileT-ok`; `coldrattle.so` still `d7336a3f…c6e4` |
+| T3: token vault program, ELF, LiteSVM with real SPL mints | done | `src/TokVault.antt`, `src/TokElf.antt`; 57 of 57 steps; `coldtokens.so` sha256 `5446ad21…c695` |
+| T4: token vault certificate and rules, no holes, no axioms | done | `cold.TokCert.coldtokens`, `cold.TokRules.rule-T-a-signature` … `rule-T-g-init-lamports` (302 declarations admitted, 0 not) |
+| T5: token vault on Edgenet | waiting for the go-ahead | |
 
 Green runs on commit `9851a41`:
 
@@ -25,4 +30,5 @@ Green runs on commit `9851a41`:
 * **The strict chain.** Upstream svm-antt now has a strict chain with compute-unit-bounded halting (`CorrectS.antt`). Coldrattle stays pinned at `4011cc5`. Moving to it would put a proved CU bound inside the theorem, instead of the measured linear model in the README.
 * **The ELF wrapper is trusted**, as in svm-antt. The theorem is over the instruction list. The file is tested by LiteSVM loading it.
 * **No client yet.** `tools/wots.py` signs test spends from a public seed. A wallet needs real seed handling, counter tracking, and a hard rule against signing twice at one counter.
+* **Token vaults: `HostCpi` and `TokenCallee` stay hypotheses**, like `HostSha`; PDA signing is not modelled (`docs/TOKENS.md`).
 * **Not audited.**

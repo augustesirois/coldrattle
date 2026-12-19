@@ -8,7 +8,7 @@ Funds sit in a program-owned account. Only a Winternitz one-time signature (WOTS
 
 **Status: experimental and unaudited. Do not hold real funds in it.** Coldrattle is strict sBPF v3. Devnet, testnet and mainnet do not have the sBPF v3 feature active yet, so it runs only on Edgenet, a test network (see "Live on Edgenet" below). Its bytes are also tested in LiteSVM (below). The proofs are complete for the rules listed below. Each rule rests on the trusted base listed further down, and the cryptography itself is not proved.
 
-Coldrattle is built on [svm-antt](https://github.com/aeyakovenko/svm-antt) by toly (Anatoly Yakovenko). svm-antt supplies the sBPF v3 machine model, the handler language `Prog`, its compiler to sBPF, the proof that the compiler is correct, and the ELF writer. Coldrattle adds one statement, `sha`, together with the proof that its compiled code is correct. It then writes the vault in that language and proves the vault's rules. svm-antt is used unmodified, pinned at `4011cc5b4ac378bac4e167ef31785d77158c153c`.
+Coldrattle is built on [svm-antt](https://github.com/aeyakovenko/svm-antt) by toly (Anatoly Yakovenko). svm-antt supplies the sBPF v3 machine model, the handler language `Prog`, its compiler to sBPF, the proof that the compiler is correct, and the ELF writer. Coldrattle adds two statements, `sha` and `cpi`, together with the proofs that their compiled code is correct. It then writes the vault in that language and proves the vault's rules. svm-antt is used unmodified, pinned at `4011cc5b4ac378bac4e167ef31785d77158c153c`.
 
 ## How a vault works
 
@@ -82,11 +82,22 @@ Behind them:
 
 The worst-case bound comes from the code, not from a sample: every one of the 34 × 255 chain iterations runs, and only the number that hash varies. It is never measured directly, because a digest with `S ≥ 7,936` cannot be ground out.
 
-The proof library: 16 modules, about 2,200 lines of AnTT, 217 declarations.
+The proof library: 22 modules, about 3,200 lines of AnTT, 302 declarations (the SOL vault and the token vault).
 
 ## Tests
 
 `.github/workflows/build.yml` builds the ELF from the proved source with `antt nf` (`tools/emit`) and prints its sha256. It then runs 24 LiteSVM steps (`tools/harness`, Rust) with signatures from `tools/wots.py`: init, re-init, deposits, valid spends, flipped bits, a changed amount, recipient or next commitment, replays, an old key, a non-vault account, the rent floor, wrong lengths. Every step must give the exact expected result.
+
+## Token vaults
+
+A second program, `coldtokens`, holds SPL tokens (USDC or any classic SPL token) under the same rule: they move only with a WOTS signature. It is built from the same proof library and proved the same way, down to its bytes (`cold.TokCert.coldtokens`, rules T-a to T-g in `cold.TokRules`). The SOL vault above is not changed: same program, same bytes, same theorems.
+
+* The vault is a 56-byte account owned by `coldtokens` (magic `coldtkv1`, counter, commitment, PDA bump). Its token accounts belong to the PDA of seeds `[vault, bump]`, which only `coldtokens` can sign for. Deposits are plain SPL transfers.
+* A token spend (op 1) checks a WOTS signature of `SHA-256("coldtok1" ‖ vault ‖ mint ‖ source ‖ destination ‖ amount ‖ next commitment ‖ counter)`, with the SOL vault's verifier, stores the next commitment and counter + 1, then makes one CPI: the classic Token program's `TransferChecked`, signed by the PDA. Token-2022 and any other program in the Token program's place are refused.
+* New trusted hypotheses: `HostCpi` (the `sol_invoke_signed_c` syscall follows Agave's C ABI and CPI rules, or aborts) and `TokenCallee` (the callee is svm-antt's Token model). PDA signing is not modelled.
+* `coldtokens.so`: 83,776 bytes, sha256 `5446ad216fcf9db168f0e1d597c20596e47b228e4f297bf6176e9be8658ec695`. Tested in LiteSVM with real SPL mints (57 steps). A token spend is 1,265 bytes, over the legacy 1,232-byte limit: it needs the v2 transaction format (Edgenet) or a v0 transaction with an address lookup table.
+
+The design, every theorem and the full trusted base are in [`docs/TOKENS.md`](docs/TOKENS.md).
 
 ## Live on Edgenet
 
@@ -101,6 +112,7 @@ Nothing needs to run locally. The two workflows pin Rattle (`3237c149…`) and s
 ```
 antt check --no-cache --goals src            # every theorem
 antt nf --whole src/Elf.antt coldElf         # the deployable bytes
+antt nf --whole src/TokElf.antt tokElf       # the token vault's bytes
 ```
 
 ## Layout
@@ -115,6 +127,8 @@ antt nf --whole src/Elf.antt coldElf         # the deployable bytes
 | `src/Inv.antt`, `Spend.antt`, `Rules.antt` | what a successful run implies; the rules |
 | `src/Cert.antt` | the bytes-level certificate |
 | `src/Elf.antt` | the deployable file |
+| `src/CpiBlock.antt` | the proved `cpi` statement (`HostCpi`) |
+| `src/TokVault.antt`, `TokSpend.antt`, `TokRules.antt`, `TokCert.antt`, `TokElf.antt` | the token vault: program, spend, rules, certificate, file |
 | `tools/` | ELF emitter, WOTS reference (Python), LiteSVM harness (Rust), Edgenet demo (`tools/edgenet/demo.mjs`) |
 | `evidence/edgenet/` | the Edgenet deployment and live vault: IDs, txids, compute units, balances |
 
