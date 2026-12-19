@@ -13,17 +13,15 @@
 -- the next commitment and counter + 1, then makes one CPI: the classic Token program's TransferChecked
 -- of `amount` from source to destination, signed by the PDA [vault key, bump]. The program never
 -- writes lamports.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌
-from native.Bool use ltb
-from std.Bool use Bool, true, false, cond
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from std.Bool use true
 from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌
 from svm.Bytes use le
 from svm.Runtime.Pda use Sha
-from svm.sBPF.Prog use Val, Prog, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kw,
-  KRef, kKey, kOwner, kProg, kFld, kIxd, Op, oadd, osub, omul, odiv, omod, ceq, cne, clt, cle,
-  skip, set, fail, wfld, wkey, wlam, DField, dv, Seed, sKey, sFld
-from cold.Lang use CProg, prim, cseq, cite, cloop, sha, cpi, wfC, assignsC, hasCpi, cpc, compileC
+from svm.sBPF.Prog use lit, loc, nacc, ixlen, ixd, dat, dlen, signer, writable, keq, bin, kw,
+  kKey, kOwner, kProg, kFld, kIxd, oadd, ceq, cne, cle, set, fail, wfld, wkey, DField, dv, Seed, sKey, sFld
+from cold.Lang use CProg, cite, sha, cpi, wfC, assignsC, hasCpi, cpc
 from cold.Vault use P, guard, seqs, verifyP, UMAX, OFF_AMT, OFF_NEXT, E_LEN, E_ACCOUNTS, E_SIGNER, E_WRITABLE, E_OWNER, E_SIZE,
   E_ALREADY, E_NOT_VAULT, E_SAME, E_EXHAUSTED, E_REUSE
 from cold.Wots use K64, K256

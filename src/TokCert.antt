@@ -12,8 +12,8 @@
 --               (svm.Spl.tokenProgram); from it, the callee keeps account shapes (`keepsT`)
 from Prim.Native.Nat use ℕ, ◌<◌
 from std.Logic use ◌⊎◌, inl, inr
-from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
-from svm.Account use Db, Ix, ok, err
+from std.Path use sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, ok, err
 from svm.Serial use image
 from svm.Runtime.Pda use Sha
 from svm.sBPF.Isa use Cfg, St, halted, faulted, U64

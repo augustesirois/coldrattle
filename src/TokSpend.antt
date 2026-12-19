@@ -1,17 +1,17 @@
 -- What a successful token spend implies, read off the program step by step (as cold.Spend does for
 -- the SOL vault): the checks, the signed message, the verifier (cold.Spend.verify-ok, reused), the
 -- vault's update, and the one CPI.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
-from native.Bool use leb, ltb, eqb
-from std.Bool use Bool, true, false, cond, not
-from std.List use List, [], ◌∷◌, ◌++◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use true, false
+from std.List use [], ◌∷◌, ◌++◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use rd, le
-from svm.Account use Db, Ix, Res, ok, err, bind, bind-ok, key, nAccs, ixLen, fld, isWritable, put, ltb-of-lt
+from svm.Account use Db, Ix, ok, bind, bind-ok, key, nAccs, ixLen, fld, isWritable, put, ltb-of-lt
 from svm.sBPF.Isa use wadd
-from svm.sBPF.Prog use Env, Loc, PS, setL, Val, Op, ev, kref, binop, b2n, ceq, cne, cle, cpiIx, accChk
+from svm.sBPF.Prog use Env, Loc, PS, setL, b2n, cpiIx, accChk
 from svm.Spl use TOKEN_PROGRAM
-from cold.Lang use CProg, execC, K64, set4
+from cold.Lang use execC, K64, set4
 from cold.Vault use verifyP, UMAX
 from cold.CorrectC use execC-keeps
 from cold.Wots use wotsPk, K256

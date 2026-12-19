@@ -3,28 +3,28 @@
 -- the sBPF bytes. The CPI's callee is `e.callee`: the rules about the vault account hold for ANY
 -- callee (Agave's CPI boundary, svm.Cpi); the rules about token balances take the callee to be the
 -- classic Token program as svm-antt models it (`TokenCallee`, svm.Spl.tokenProgram).
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
-from native.Bool use leb, ltb, eqb, eqb-eq-false_iff, eqb-eq-true_iff
-from std.Bool use Bool, true, false, cond, not, ◌||◌
-from std.List use List, [], ◌∷◌, ◌++◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use true, false, cond
+from std.List use List, [], ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use rd, wr, le, rd-wr_other, rd-wr_same, rd-lt, length-wr, rd-app-l, rd-app-r, rd-le, length-le
-from svm.Account use Db, Ix, Res, ok, err, bind, bind-ok, key, nAccs, ixLen, fld, put, isSigner, isWritable, eqb-refl, outcome,
+from svm.Account use Db, Ix, Res, ok, err, bind-ok, key, nAccs, ixLen, fld, put, isSigner, isWritable, eqb-refl, outcome,
   put-other, put-owner, put-lamports, put-same, fld-bytes, fld-lt, mem
 from svm.sBPF.Isa use wadd
-from svm.sBPF.Prog use Env, Loc, PS, setL, binop, b2n
+from svm.sBPF.Prog use Env, Loc, PS, binop, b2n
 from svm.Spl use TOKEN_PROGRAM, amount
-from cold.Lang use CProg, execC, runC, K64
-from cold.Wots use wotsOk, wotsPk, K256
+from cold.Lang use execC, runC
+from cold.Wots use wotsOk
 from cold.Fold use sgOf
-from cold.Inv use ok-inj, err-ok, fail-ok, seqs-ok, gstep, nil-ok, pstep2, cite-ok, ev-bin, ev-lit, ev-ixd, ev-ixlen, ev-nacc,
+from cold.Inv use ok-inj, fail-ok, seqs-ok, gstep, nil-ok, pstep2, cite-ok, ev-bin, ev-lit, ev-ixd, ev-ixlen, ev-nacc,
   ev-signer, ev-writable, ev-keq, ev-dlen, ev-dat, kref-owner, kref-prog, kref-ixd, ceq-t, cle-t, b2n-nz, wfld-ok, wkey-ok
 from cold.Spend use gcmp
 from cold.Rules use either, csplit, KeysOk, tag, inc
 from cold.ShaBlock use or-t-r2, or-t-l
 from cold.TokVault use tokens, initT, spendT, TMAGIC
-from cold.TokSpend use TokChecks, TokSpendOk, spendT-ok, Upd, TIx
+from cold.TokSpend use TokSpendOk, spendT-ok, Upd, TIx
 
 -- ==== INIT ====
 abbrev pub TInited : Env → Db → Db
