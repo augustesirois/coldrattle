@@ -8,6 +8,8 @@
 // PDA [vault] of the program. WOTS keys and signatures come from tools/wots.py, with a fresh random
 // seed handed over in the environment. Every step reads the accounts back and checks exact values.
 //
+// Then a Token-2022 test mint: the same vault spends from a Token-2022 token account owned by the same PDA.
+//
 // Environment: TYPEDSIGNER, RPC, PROGRAM_ID, PAYER, WOTS, OUT_JSON, OUT_MD (as tools/edgenet/demo.mjs).
 // Nothing secret is printed or written: the WOTS seed and the Ed25519 keys live in memory only.
 import { execFileSync } from 'node:child_process';
@@ -30,6 +32,7 @@ const WOTS = env('WOTS');
 
 const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 const MEMO = 'MemoSq4gqABAXKb96qnH8TYDA1nDsMRbUQAMBQ2xhn5S';
+const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 const TLEN = 56; // the token vault account
 const MINT_LEN = 82;
 const ACC_LEN = 165;
@@ -38,6 +41,8 @@ const SUPPLY = 1_000_000_000n; // 1,000 tokens
 const DEPOSIT = 600_000_000n; // 600 tokens
 const SPEND0 = 100_000_000n;
 const SPEND1 = 250_000_000n;
+const DEPOSIT22 = 400_000_000n;
+const SPEND22 = 150_000_000n;
 const SPEND_CU = 1_400_000;
 const SMALL_CU = 200_000;
 const LOADED = 1_048_576; // loaded-accounts data limit: the program's and the Token program's code
@@ -71,7 +76,11 @@ const mintAuth = generate('ed25519').signer;
 const pda = findProgramAddress([addressBytes(vault.address)], PROGRAM_ID);
 const recipient0 = generate('ed25519').signer.address;
 const recipient1 = generate('ed25519').signer.address;
+const mint22 = generate('ed25519').signer;
 const tok = {
+  funder22: generate('ed25519').signer,
+  vault22: generate('ed25519').signer,
+  r22: generate('ed25519').signer,
   funder: generate('ed25519').signer, // owned by the mint authority
   vault: generate('ed25519').signer, // owned by the PDA
   r0: generate('ed25519').signer,
@@ -88,6 +97,7 @@ const results = {
   authorityPda: pda.address,
   bump: pda.bump,
   mint: mintKey.address,
+  mint22: mint22.address,
   tokenAccounts: Object.fromEntries(Object.entries(tok).map(([k, s]) => [k, s.address])),
   recipients: [recipient0, recipient1],
   steps,
@@ -161,7 +171,8 @@ async function simulate(name, ixs, expectErr) {
   };
   steps.push(step);
   console.log(`${name} (simulated): ${step.computeUnitsConsumed} CU, err ${JSON.stringify(v.err)}`);
-  if (JSON.stringify(v.err) !== JSON.stringify(expectErr)) {
+  // expectErr "any": any error, recorded as it came
+  if (expectErr === 'any' ? v.err === null : JSON.stringify(v.err) !== JSON.stringify(expectErr)) {
     throw new Error(`${name}: expected ${JSON.stringify(expectErr)}, got ${JSON.stringify(v.err)}`);
   }
   return step;
@@ -169,18 +180,18 @@ async function simulate(name, ixs, expectErr) {
 
 // ---- SPL Token instructions (classic program)
 const meta = (address, isSigner, isWritable) => ({ address, isSigner, isWritable });
-const initMint2 = (mint, auth) => ({
-  programId: TOKEN,
+const initMint2 = (mint, auth, programId = TOKEN) => ({
+  programId,
   accounts: [meta(mint, false, true)],
   data: concat(Uint8Array.of(20, DECIMALS), addressBytes(auth), Uint8Array.of(0)),
 });
-const initAccount3 = (acc, mint, owner) => ({
-  programId: TOKEN,
+const initAccount3 = (acc, mint, owner, programId = TOKEN) => ({
+  programId,
   accounts: [meta(acc, false, true), meta(mint, false, false)],
   data: concat(Uint8Array.of(18), addressBytes(owner)),
 });
-const mintTo = (mint, dst, auth, amount) => ({
-  programId: TOKEN,
+const mintTo = (mint, dst, auth, amount, programId = TOKEN) => ({
+  programId,
   accounts: [meta(mint, false, true), meta(dst, false, true), meta(auth, true, false)],
   data: concat(Uint8Array.of(7), u64le(amount)),
 });
@@ -190,13 +201,19 @@ const splTransfer = (src, dst, auth, amount) => ({
   data: concat(Uint8Array.of(3), u64le(amount)),
 });
 
+const transferChecked = (src, mint, dst, auth, amount, programId) => ({
+  programId,
+  accounts: [meta(src, false, true), meta(mint, false, false), meta(dst, false, true), meta(auth, true, false)],
+  data: concat(Uint8Array.of(12), u64le(amount), Uint8Array.of(DECIMALS)),
+});
+
 // ---- the token vault
 const vaultIx = (accounts, data) => ({ programId: PROGRAM_ID, accounts, data: fromHex(data) });
-const spendIx = (dst, data, { program = TOKEN, mint = mintKey.address } = {}) =>
+const spendIx = (dst, data, { program = TOKEN, mint = mintKey.address, src = tok.vault.address } = {}) =>
   vaultIx(
     [
       meta(vault.address, false, true),
-      meta(tok.vault.address, false, true),
+      meta(src, false, true),
       meta(mint, false, false),
       meta(dst, false, true),
       meta(pda.address, false, false),
@@ -206,10 +223,11 @@ const spendIx = (dst, data, { program = TOKEN, mint = mintKey.address } = {}) =>
   );
 const custom = (n) => ({ InstructionError: [0, { Custom: n }] });
 
-async function tokenAmount(a) {
+const programOf = (k) => (k.endsWith('22') ? TOKEN_2022 : TOKEN);
+async function tokenAmount(a, program = TOKEN) {
   const acc = await account(a);
   if (!acc) throw new Error(`token account ${a} missing`);
-  eq(acc.owner, TOKEN, `owner of token account ${a}`);
+  eq(acc.owner, program, `owner of token account ${a}`);
   eq(acc.data.length, ACC_LEN, `size of token account ${a}`);
   return rdU64(acc.data, 64);
 }
@@ -221,15 +239,17 @@ async function expectVault(data, what) {
   return acc;
 }
 async function expectTokens(want, what) {
-  for (const [k, v] of Object.entries(want)) eq(await tokenAmount(tok[k].address), v, `${what}: ${k} tokens`);
+  for (const [k, v] of Object.entries(want)) eq(await tokenAmount(tok[k].address, programOf(k)), v, `${what}: ${k} tokens`);
 }
 
 // --- 0. the starting point: the classic Token program is deployed on Edgenet ---
 const tp = await account(TOKEN);
 if (!tp || !tp.executable) throw new Error('the classic Token program is not deployed on this cluster');
+const tp22 = await account(TOKEN_2022);
+if (!tp22 || !tp22.executable) throw new Error('Token-2022 is not deployed on this cluster');
 const [rentVault, rentMint, rentAcc] = await Promise.all([TLEN, MINT_LEN, ACC_LEN].map((n) => rpc.getMinimumBalanceForRentExemption(n)));
 const vk = hex(vault.address);
-const C = [0, 1, 2].map((k) => wots('commit', vk, k));
+const C = [0, 1, 2, 3].map((k) => wots('commit', vk, k));
 eq(await account(vault.address), null, 'vault address is fresh');
 results.commitments = C;
 results.rent = { vault: String(rentVault), mint: String(rentMint), tokenAccount: String(rentAcc) };
@@ -316,9 +336,56 @@ await expectVault(vaultData(2, C[2], pda.bump), 'after token spend 1');
 const final = { funder: SUPPLY - DEPOSIT, vault: DEPOSIT - SPEND0 - SPEND1, r0: SPEND0, r1: SPEND1 };
 await expectTokens(final, 'after token spend 1');
 
+// --- 8. Token-2022: a second mint under Token-2022, the same vault and PDA, the next counter ---
+await send(
+  'Token-2022: create a test mint (82 B + InitializeMint2, 6 decimals)',
+  [
+    createAccount({ from: payer.address, newAccount: mint22.address, lamports: rentMint, space: MINT_LEN, owner: TOKEN_2022 }),
+    initMint2(mint22.address, mintAuth.address, TOKEN_2022),
+  ],
+  { signers: [mint22] },
+);
+const owners22 = { funder22: mintAuth.address, vault22: pda.address, r22: recipient0 };
+for (const k of ['funder22', 'vault22', 'r22']) {
+  await send(
+    `Token-2022: create token account "${k}" (owner ${k === 'vault22' ? 'the vault PDA' : k})`,
+    [
+      createAccount({ from: payer.address, newAccount: tok[k].address, lamports: rentAcc, space: ACC_LEN, owner: TOKEN_2022 }),
+      initAccount3(tok[k].address, mint22.address, owners22[k], TOKEN_2022),
+    ],
+    { signers: [tok[k]] },
+  );
+}
+await send('Token-2022: mint 1,000 tokens to the funder', [mintTo(mint22.address, tok.funder22.address, mintAuth.address, SUPPLY, TOKEN_2022)], {
+  signers: [mintAuth],
+});
+await send(
+  'Token-2022: deposit 400 tokens (TransferChecked to the PDA-owned token account)',
+  [transferChecked(tok.funder22.address, mint22.address, tok.vault22.address, mintAuth.address, DEPOSIT22, TOKEN_2022)],
+  { signers: [mintAuth] },
+);
+await expectTokens({ funder22: SUPPLY - DEPOSIT22, vault22: DEPOSIT22, r22: 0n }, 'after the Token-2022 deposit');
+const s2 = JSON.parse(wots('tspend', vk, 2, hex(mint22.address), hex(tok.vault22.address), hex(tok.r22.address), SPEND22, C[3]));
+const t22 = { program: TOKEN_2022, mint: mint22.address, src: tok.vault22.address };
+await simulate('Token-2022 spend named with the classic Token program (simulated; the classic program refuses)', [spendIx(tok.r22.address, s2.data, { ...t22, program: TOKEN })], 'any');
+const st2 = await send('token spend: 150 Token-2022 tokens at counter 2 (WOTS signature, CPI to Token-2022), next C3', [spendIx(tok.r22.address, s2.data, t22)], {
+  cu: SPEND_CU,
+});
+st2.chainHashes = s2.chain_hashes;
+await expectVault(vaultData(3, C[3], pda.bump), 'after the Token-2022 spend');
+const final22 = { funder22: SUPPLY - DEPOSIT22, vault22: DEPOSIT22 - SPEND22, r22: SPEND22 };
+await expectTokens(final22, 'after the Token-2022 spend');
+await expectTokens(final, 'classic accounts after the Token-2022 spend');
+await send('replay the Token-2022 spend (sent; refused onchain, Custom 13)', [spendIx(tok.r22.address, s2.data, t22)], {
+  cu: SPEND_CU,
+  expectErr: custom(13),
+});
+await expectTokens(final22, 'after the refused Token-2022 replay');
+Object.assign(final, final22);
+
 Object.assign(results, {
   final: Object.fromEntries(Object.entries(final).map(([k, v]) => [k, String(v)])),
-  vaultEnd: { counter: 2, commitment: C[2], bump: pda.bump },
+  vaultEnd: { counter: 3, commitment: C[3], bump: pda.bump },
 });
 writeFileSync(env('OUT_JSON'), JSON.stringify(results, null, 1));
 
@@ -327,7 +394,7 @@ const toks = (n) => (Number(n) / 10 ** DECIMALS).toFixed(DECIMALS).replace(/0+$/
 const md = [];
 md.push('## Live token vault demo on Edgenet');
 md.push('');
-md.push(`Paid and signed by the ML-DSA-44 typed signer \`${payer.address}\`. Vault \`${vault.address}\` (its Ed25519 key signed only create and init); authority PDA \`${pda.address}\` (bump ${pda.bump}); test mint \`${mintKey.address}\` (${DECIMALS} decimals).`);
+md.push(`Paid and signed by the ML-DSA-44 typed signer \`${payer.address}\`. Vault \`${vault.address}\` (its Ed25519 key signed only create and init); authority PDA \`${pda.address}\` (bump ${pda.bump}); classic test mint \`${mintKey.address}\` and Token-2022 test mint \`${mint22.address}\` (${DECIMALS} decimals each).`);
 md.push('');
 md.push('| # | step | txid (hex, as typedsigner computes it) | bytes | CU used | fee | result |');
 md.push('|---|---|---|---:|---:|---:|---|');
@@ -337,7 +404,7 @@ steps.forEach((s, i) => {
   md.push(`| ${i + 1} | ${s.step} | ${id} | ${s.bytes ?? '-'} | ${s.computeUnitsConsumed ?? '?'} | ${s.fee ?? '-'} | ${res} |`);
 });
 md.push('');
-md.push(`Token spend at counter 0: ${st0.chainHashes} chain hashes, ${st0.computeUnitsConsumed} CU. At counter 1: ${st1.chainHashes} chain hashes, ${st1.computeUnitsConsumed} CU.`);
+md.push(`Token spend at counter 0: ${st0.chainHashes} chain hashes, ${st0.computeUnitsConsumed} CU. At counter 1: ${st1.chainHashes} chain hashes, ${st1.computeUnitsConsumed} CU. Token-2022 spend at counter 2: ${st2.chainHashes} chain hashes, ${st2.computeUnitsConsumed} CU.`);
 md.push('');
 md.push('| token account | owner | after |');
 md.push('|---|---|---:|');
@@ -345,6 +412,9 @@ md.push(`| funder \`${tok.funder.address}\` | mint authority | ${toks(final.fund
 md.push(`| vault \`${tok.vault.address}\` | vault PDA | ${toks(final.vault)} |`);
 md.push(`| recipient 0 \`${tok.r0.address}\` | \`${recipient0}\` | ${toks(final.r0)} |`);
 md.push(`| recipient 1 \`${tok.r1.address}\` | \`${recipient1}\` | ${toks(final.r1)} |`);
+md.push(`| Token-2022 funder \`${tok.funder22.address}\` | mint authority | ${toks(final.funder22)} |`);
+md.push(`| Token-2022 vault \`${tok.vault22.address}\` | vault PDA | ${toks(final.vault22)} |`);
+md.push(`| Token-2022 recipient \`${tok.r22.address}\` | \`${recipient0}\` | ${toks(final.r22)} |`);
 md.push('');
 md.push("Every token balance and the vault's 56 data bytes were read back after each step and matched exactly.");
 md.push('');
