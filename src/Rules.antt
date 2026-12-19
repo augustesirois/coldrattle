@@ -119,3 +119,139 @@ unfolding runC
 vault-ok S e db db' ks h =
   let b = bind-ok (execC S e vault (db, λ j. 0)) (λ s. ok s.0) db' h in
   std.Path.subst (λ d. Outcome S e db d) (ok-inj _ _ b.2) (vault-run S e db (λ j. 0) b.0 ks b.1)
+
+-- ==== WHAT A SPEND WRITES ====
+pub neq-sym : (a b : ℕ) → eqb a b ≡ false → eqb b a ≡ false
+neq-sym a b h = (eqb-eq-false_iff b a).1 (λ q. (eqb-eq-false_iff a b).0 h (sym q))
+
+pub spent-other : (e : Env) (db : Db) (c a l0 l1 j : ℕ) → (j ≡ key e.ix 0 → ⊥) → (j ≡ key e.ix 1 → ⊥)
+  → Spent e db c a l0 l1 j ≡ db j
+unfolding upd put svm.Account.setData
+spent-other e db c a l0 l1 j n0 n1 =
+  rw ((eqb-eq-false_iff j (key e.ix 1)).1 n1, (eqb-eq-false_iff j (key e.ix 0)).1 n0) refl
+
+pub spent-k0 : (e : Env) (db : Db) (c a l0 l1 : ℕ) → eqb (key e.ix 0) (key e.ix 1) ≡ false
+  → ((Spent e db c a l0 l1 (key e.ix 0)).lamports ≡ wsub l0 a)
+    × ((Spent e db c a l0 l1 (key e.ix 0)).bytes ≡ wr 32 (wr 8 (db (key e.ix 0)).bytes 8 (wadd c 1)) 16 (rd 32 e.ix.ixd 9))
+    × ((Spent e db c a l0 l1 (key e.ix 0)).owner ≡ (db (key e.ix 0)).owner)
+unfolding upd put svm.Account.setData
+spent-k0 e db c a l0 l1 kf =
+  (rw (kf, eqb-refl (key e.ix 0)) refl, rw (kf, eqb-refl (key e.ix 0)) refl, rw (kf, eqb-refl (key e.ix 0)) refl)
+
+pub spent-k1 : (e : Env) (db : Db) (c a l0 l1 : ℕ) → eqb (key e.ix 0) (key e.ix 1) ≡ false
+  → ((Spent e db c a l0 l1 (key e.ix 1)).lamports ≡ wadd l1 a)
+    × ((Spent e db c a l0 l1 (key e.ix 1)).bytes ≡ (db (key e.ix 1)).bytes)
+    × ((Spent e db c a l0 l1 (key e.ix 1)).owner ≡ (db (key e.ix 1)).owner)
+unfolding upd put svm.Account.setData
+spent-k1 e db c a l0 l1 kf =
+  let k10 = neq-sym _ _ kf in
+  (rw (eqb-refl (key e.ix 1)) refl, rw (eqb-refl (key e.ix 1), k10) refl, rw (eqb-refl (key e.ix 1), k10) refl)
+
+pub inc : (c : ℕ) → c < K64 → (c ≡ UMAX → ⊥) → wadd c 1 ≡ c + 1
+unfolding wadd
+inc c l n = omega (l, n)
+
+-- ==== THE RULES ====
+abbrev pub LamOk : Db → Type 0
+LamOk db = (k : ℕ) → (db k).lamports < K64
+
+pub spend-of : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e vault db ≡ ok db' → tag e ≡ 1
+  → SpendOk S e db db'
+spend-of S e db db' ks h t1 = either (λ x. absurd (omega (x.0, t1))) (λ x. x.1) (vault-ok S e db db' ks h)
+
+pub init-of : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e vault db ≡ ok db' → tag e ≡ 0
+  → InitOk e db db'
+init-of S e db db' ks h t0 = either (λ x. x.1) (λ x. absurd (omega (x.0, t0))) (vault-ok S e db db' ks h)
+
+-- (a) a spend succeeds only if the WOTS signature verifies, against the stored commitment, on exactly
+--     (vault, recipient, amount, next commitment, counter)
+pub rule-a-signature : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e vault db ≡ ok db' → tag e ≡ 1
+  → wotsOk S (key e.ix 0) (fld 8 db (key e.ix 0) 8)
+      (msg S (key e.ix 0) (key e.ix 1) (rd 8 e.ix.ixd 1) (rd 32 e.ix.ixd 9) (fld 8 db (key e.ix 0) 8)) (sgOf e)
+      (fld 32 db (key e.ix 0) 16) ≡ true
+rule-a-signature S e db db' ks h t1 = rw ((spend-of S e db db' ks h t1).1) (eqb-refl _)
+
+-- (b) a spend moves exactly `amount` lamports from the vault to the recipient, writes the vault's
+--     counter and commitment, and changes nothing else
+pub rule-b-effects : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → LamOk db → runC S e vault db ≡ ok db' → tag e ≡ 1
+  → ((db' (key e.ix 0)).lamports ≡ (db (key e.ix 0)).lamports - rd 8 e.ix.ixd 1)
+    × ((db' (key e.ix 1)).lamports ≡ (db (key e.ix 1)).lamports + rd 8 e.ix.ixd 1)
+    × ((db' (key e.ix 0)).bytes ≡ wr 32 (wr 8 (db (key e.ix 0)).bytes 8 (fld 8 db (key e.ix 0) 8 + 1)) 16 (rd 32 e.ix.ixd 9))
+    × ((db' (key e.ix 0)).owner ≡ (db (key e.ix 0)).owner)
+    × ((db' (key e.ix 1)).bytes ≡ (db (key e.ix 1)).bytes)
+    × ((db' (key e.ix 1)).owner ≡ (db (key e.ix 1)).owner)
+    × ((j : ℕ) → (j ≡ key e.ix 0 → ⊥) → (j ≡ key e.ix 1 → ⊥) → db' j ≡ db j)
+unfolding wsub wadd
+rule-b-effects S e db db' ks lo h t1 =
+  let sp = spend-of S e db db' ks h t1 in
+  let ck = sp.0 in
+  let C = fld 8 db (key e.ix 0) 8 in
+  let A = rd 8 e.ix.ixd 1 in
+  let l0 = (db (key e.ix 0)).lamports in
+  let l1 = (db (key e.ix 1)).lamports in
+  let d = sp.2 in
+  let a0 = spent-k0 e db C A l0 l1 ck.7 in
+  let a1 = spent-k1 e db C A l0 l1 ck.7 in
+  let cl : C < K64 = svm.Account.fld-lt 8 db (key e.ix 0) 8 in
+  let lam0 : (db' (key e.ix 0)).lamports ≡ wsub l0 A = ap (λ x. (x (key e.ix 0)).lamports) d ∙ a0.0 in
+  let lam1 : (db' (key e.ix 1)).lamports ≡ wadd l1 A = ap (λ x. (x (key e.ix 1)).lamports) d ∙ a1.0 in
+  (omega (lam0, ck.9, lo (key e.ix 0)),
+   omega (lam1, ck.11, lo (key e.ix 1)),
+   ap (λ x. (x (key e.ix 0)).bytes) d ∙ a0.1 ∙ ap (λ v. wr 32 (wr 8 (db (key e.ix 0)).bytes 8 v) 16 (rd 32 e.ix.ixd 9)) (inc C cl ck.8),
+   ap (λ x. (x (key e.ix 0)).owner) d ∙ a0.2,
+   ap (λ x. (x (key e.ix 1)).bytes) d ∙ a1.1,
+   ap (λ x. (x (key e.ix 1)).owner) d ∙ a1.2,
+   λ j n0 n1. ap (λ x. x j) d ∙ spent-other e db C A l0 l1 j n0 n1)
+
+-- (c) a failed run changes nothing: the runtime's commit (svm.Account.outcome) keeps the accounts
+pub rule-c-failure : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (w : List ℕ) (c : ℕ) → runC S e vault db ≡ err c
+  → outcome db w (runC S e vault db) ≡ db
+unfolding outcome
+rule-c-failure S e db w c h = rw h refl
+
+-- (d) init cannot run on an initialized vault: a success on an account that holds the vault tag was a spend
+pub rule-d-no-reinit : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e vault db ≡ ok db'
+  → fld 8 db (key e.ix 0) 0 ≡ MAGIC → (tag e ≡ 1) × SpendOk S e db db'
+rule-d-no-reinit S e db db' ks h m = either (λ x. absurd (omega (x.1.6, m))) (λ x. x) (vault-ok S e db db' ks h)
+
+-- and a spend needs an initialized vault
+pub rule-d-spend-needs-init : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e vault db ≡ ok db' → tag e ≡ 1
+  → fld 8 db (key e.ix 0) 0 ≡ MAGIC
+rule-d-spend-needs-init S e db db' ks h t1 = (spend-of S e db db' ks h t1).0.4
+
+-- (e) a spend raises the counter by one and replaces the commitment by a different one; the message
+--     it verified includes the old counter, so the same signature cannot pass again
+pub rule-e-counter : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → LamOk db → runC S e vault db ≡ ok db' → tag e ≡ 1
+  → (fld 8 db' (key e.ix 0) 8 ≡ fld 8 db (key e.ix 0) 8 + 1)
+    × (fld 32 db' (key e.ix 0) 16 ≡ rd 32 e.ix.ixd 9)
+    × (eqb (rd 32 e.ix.ixd 9) (fld 32 db (key e.ix 0) 16) ≡ false)
+unfolding fld
+rule-e-counter S e db db' ks lo h t1 =
+  let ck = (spend-of S e db db' ks h t1).0 in
+  let b = rule-b-effects S e db db' ks lo h t1 in
+  let B = (db (key e.ix 0)).bytes in
+  let c1 = fld 8 db (key e.ix 0) 8 + 1 in
+  let cl : c1 < 256 ^ 8 = omega (svm.Account.fld-lt 8 db (key e.ix 0) 8, inc _ (svm.Account.fld-lt 8 db (key e.ix 0) 8) ck.8) in
+  let len1 : native.List.length (wr 8 B 8 c1) ≡ 48 = length-wr 8 B 8 c1 ∙ ck.3 in
+  (ap (λ m. rd 8 m 8) b.2 ∙ rd-wr_other 8 32 (wr 8 B 8 c1) 16 (rd 32 e.ix.ixd 9) 8 (inl omega) ∙ rd-wr_same 8 B 8 c1 (omega ck.3) cl,
+   ap (λ m. rd 32 m 16) b.2 ∙ rd-wr_same 32 (wr 8 B 8 c1) 16 (rd 32 e.ix.ixd 9) (omega len1) (rd-lt 32 e.ix.ixd 9),
+   ck.12)
+
+-- (f) lamports are conserved: a spend moves them between the two accounts only, the vault keeps its
+--     rent reserve; an init moves none
+pub rule-f-spend : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → LamOk db → runC S e vault db ≡ ok db' → tag e ≡ 1
+  → ((db' (key e.ix 0)).lamports + (db' (key e.ix 1)).lamports ≡ (db (key e.ix 0)).lamports + (db (key e.ix 1)).lamports)
+    × (RENT ≤ (db' (key e.ix 0)).lamports)
+unfolding wsub
+rule-f-spend S e db db' ks lo h t1 =
+  let ck = (spend-of S e db db' ks h t1).0 in
+  let b = rule-b-effects S e db db' ks lo h t1 in
+  (omega (b.0, b.1, ck.9), omega (b.0, ck.9, ck.10, lo (key e.ix 0)))
+
+pub rule-f-init : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e vault db ≡ ok db' → tag e ≡ 0
+  → (j : ℕ) → (db' j).lamports ≡ (db j).lamports
+rule-f-init S e db db' ks h t0 j =
+  let d = (init-of S e db db' ks h t0).7 in
+  ap (λ x. (x j).lamports) d
+    ∙ svm.Account.put-lamports 32 _ (key e.ix 0) 16 _ j ∙ svm.Account.put-lamports 8 _ (key e.ix 0) 8 0 j
+    ∙ svm.Account.put-lamports 8 db (key e.ix 0) 0 MAGIC j
