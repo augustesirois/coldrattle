@@ -6,7 +6,7 @@ A quantum-safe Solana vault, proved in AnTT (the proof checker of Anthropic's [R
 
 Funds sit in a program-owned account. Only a Winternitz one-time signature (WOTS) can move them, and a WOTS signature uses nothing but SHA-256. A quantum computer does not break it the way it breaks ed25519.
 
-**Status: experimental and unaudited. Do not hold real funds in it.** Coldrattle is not deployed on any public cluster yet: it is strict sBPF v3, and devnet, testnet and mainnet do not have the sBPF v3 feature active yet. Its bytes are tested in LiteSVM (below). The proofs are complete for the rules listed below. Each rule rests on the trusted base listed further down, and the cryptography itself is not proved.
+**Status: experimental and unaudited. Do not hold real funds in it.** Coldrattle is strict sBPF v3. Devnet, testnet and mainnet do not have the sBPF v3 feature active yet, so it runs only on Edgenet, a test network (see "Live on Edgenet" below). Its bytes are also tested in LiteSVM (below). The proofs are complete for the rules listed below. Each rule rests on the trusted base listed further down, and the cryptography itself is not proved.
 
 Coldrattle is built on [svm-antt](https://github.com/aeyakovenko/svm-antt) by toly (Anatoly Yakovenko). svm-antt supplies the sBPF v3 machine model, the handler language `Prog`, its compiler to sBPF, the proof that the compiler is correct, and the ELF writer. Coldrattle adds one statement, `sha`, together with the proof that its compiled code is correct. It then writes the vault in that language and proves the vault's rules. svm-antt is used unmodified, pinned at `4011cc5b4ac378bac4e167ef31785d77158c153c`.
 
@@ -88,6 +88,12 @@ The proof library: 16 modules, about 2,200 lines of AnTT, 217 declarations.
 
 `.github/workflows/build.yml` builds the ELF from the proved source with `antt nf` (`tools/emit`) and prints its sha256. It then runs 24 LiteSVM steps (`tools/harness`, Rust) with signatures from `tools/wots.py`: init, re-init, deposits, valid spends, flipped bits, a changed amount, recipient or next commitment, replays, an old key, a non-vault account, the rent floor, wrong lengths. Every step must give the exact expected result.
 
+## Live on Edgenet
+
+Coldrattle is deployed on [Edgenet](https://edgenet.solana.com), a Solana test network that runs sBPF v3, at `HmG7PP338D3NUQJ2oZkiGgtdH6onGAZgxoEFadWBT8up`. The onchain bytes have the sha256 above. In the same run, a real vault was created, initialized and funded, then paid out twice with WOTS signatures, and a replayed spend was refused. A throwaway ML-DSA-44 key (a SIMD-0759 typed signer) paid for and signed every transaction, the deploy included. The vault's own ed25519 key signed only create and init; the funds left the vault only on WOTS signatures. The program ID, every txid, the compute units and the balances are in [`evidence/edgenet/README.md`](evidence/edgenet/README.md). The workflow is `.github/workflows/deploy-edgenet.yml`.
+
+Edgenet SOL comes from airdrops, and the network is expected to be wiped around 2026-12-24. Devnet and mainnet do not run sBPF v3 programs yet.
+
 ## Check it yourself
 
 Nothing needs to run locally. The two workflows pin Rattle (`3237c149…`) and svm-antt (`4011cc5b…`), build `antt`, and run:
@@ -109,7 +115,8 @@ antt nf --whole src/Elf.antt coldElf         # the deployable bytes
 | `src/Inv.antt`, `Spend.antt`, `Rules.antt` | what a successful run implies; the rules |
 | `src/Cert.antt` | the bytes-level certificate |
 | `src/Elf.antt` | the deployable file |
-| `tools/` | ELF emitter, WOTS reference (Python), LiteSVM harness (Rust) |
+| `tools/` | ELF emitter, WOTS reference (Python), LiteSVM harness (Rust), Edgenet demo (`tools/edgenet/demo.mjs`) |
+| `evidence/edgenet/` | the Edgenet deployment and live vault: IDs, txids, compute units, balances |
 
 ## Credits
 

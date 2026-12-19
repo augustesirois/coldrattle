@@ -10,6 +10,7 @@ Last updated 2026-12-19.
 | M4: LiteSVM tests with offchain signatures, reproducible ELF hash | done | 24 of 24 steps; `coldrattle.so` sha256 `d7336a3f…c6e4` |
 | M5: docs | done | `README.md` |
 | M5 stretch: devnet deploy | blocked by devnet: its sBPF v3 feature is inactive | `deploy-devnet.yml`, run 50465792589 |
+| Edgenet deploy and live vault | done (Edgenet is a test network, wiped around 2026-12-24) | `deploy-edgenet.yml`, run 50467293323; program `HmG7PP33…T8up`; `evidence/edgenet/README.md` |
 
 Green runs on commit `9851a41`:
 
