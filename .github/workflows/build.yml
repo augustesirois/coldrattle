@@ -57,6 +57,14 @@ jobs:
           export ANTT_CACHE_DIR="$RUNNER_TEMP/antt-cache"
           python3 tools/emit "$RUNNER_TEMP/coldrattle.so" | tee "$RUNNER_TEMP/emit.txt"
           { echo "## Build"; echo; echo '```'; cat "$RUNNER_TEMP/emit.txt"; echo '```'; echo; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Emit the token vault ELF from the source
+        working-directory: coldrattle
+        run: |
+          set -o pipefail
+          export ANTT="$GITHUB_WORKSPACE/rattle-src/antt/target/release/antt"
+          export ANTT_CACHE_DIR="$RUNNER_TEMP/antt-cache"
+          python3 tools/emit "$RUNNER_TEMP/coldtokens.so" src/TokElf.antt tokElf | tee "$RUNNER_TEMP/emit-tok.txt"
+          { echo "## Build (token vault)"; echo; echo '```'; cat "$RUNNER_TEMP/emit-tok.txt"; echo '```'; echo; } >> "$GITHUB_STEP_SUMMARY"
       - name: Cache the harness build
         uses: actions/cache@v4
         with:
@@ -80,10 +88,28 @@ jobs:
           rc=$?
           { echo "## LiteSVM scenario"; echo; cat "$RUNNER_TEMP/report.md"; } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      - name: Run the token vault scenario
+        working-directory: coldrattle
+        run: |
+          H=tools/harness/target/release/coldrattle-harness
+          "$H" keys vault alice bob carol usdc other vault_usdc alice_usdc bob_usdc carol_usdc vault_other alice_other bob_other foreign pda:vault > "$RUNNER_TEMP/keys-tok.json"
+          python3 tools/wots.py scenario-tokens "$RUNNER_TEMP/keys-tok.json" > "$RUNNER_TEMP/scenario-tok.json"
+          set +e
+          "$H" run "$RUNNER_TEMP/scenario-tok.json" "$RUNNER_TEMP/coldtokens.so" "$RUNNER_TEMP/report-tok.md"
+          rc=$?
+          { echo "## LiteSVM token vault scenario"; echo; cat "$RUNNER_TEMP/report-tok.md"; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
       - name: Upload the ELF
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: coldrattle-so
           path: ${{ runner.temp }}/coldrattle.so
+          if-no-files-found: ignore
+      - name: Upload the token vault ELF
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coldtokens-so
+          path: ${{ runner.temp }}/coldtokens.so
           if-no-files-found: ignore

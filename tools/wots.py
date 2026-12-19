@@ -14,11 +14,13 @@ Keys are derived from a seed: sk(k, i) = SHA-256("coldrattle sk" ‖ seed ‖ k 
 is the vault counter the key is for. THE TEST SEED IS PUBLIC: never hold real funds with it.
 
   wots.py scenario KEYS.json   print the LiteSVM test scenario (KEYS.json from `coldrattle-harness keys`)
+  wots.py scenario-tokens KEYS.json   print the token vault scenario
   wots.py selftest             check sign/verify round trips and print a test vector
 
 With the seed taken from $COLDRATTLE_WOTS_SEED (64 hex chars, never on the command line):
   wots.py commit VAULT K                          print the commitment for counter K (hex)
   wots.py spend VAULT K RECIPIENT AMOUNT NEXT     print JSON: the spend instruction data and its digest
+  wots.py tspend VAULT K MINT SOURCE DEST AMOUNT NEXT   the same for a token spend (docs/TOKENS.md)
 VAULT, RECIPIENT and NEXT are 32-byte hex strings. Used by tools/edgenet/demo.mjs.
 """
 import hashlib
@@ -233,9 +235,231 @@ def cli_spend(vk: bytes, k: int, recip: bytes, amount: int, nxt: bytes) -> dict:
     return {"digest": m.hex(), "chain_hashes": verifier_hashes(m), "data": data.hex()}
 
 
+# ---- token vaults (docs/TOKENS.md, src/TokVault.antt)
+TTAG = b"coldtok1"
+TMAGIC = b"coldtkv1"
+TRENT = 1280640  # rent-exempt minimum of a 56-byte account
+TOKEN_RENT = 2039280  # of a 165-byte token account
+MINT_RENT = 1461600  # of an 82-byte mint
+
+
+def digest_tok(vault: bytes, mint: bytes, src: bytes, dst: bytes, amount: int, nxt: bytes, c: int) -> bytes:
+    return sha(TTAG + vault + mint + src + dst + amount.to_bytes(8, "little") + nxt + c.to_bytes(8, "little"))
+
+
+def tok_vault_data(c: int, commit: bytes, bump: int) -> bytes:
+    return TMAGIC + c.to_bytes(8, "little") + commit + bump.to_bytes(8, "little")
+
+
+def mint_data(decimals: int, supply: int) -> bytes:
+    # COption<Pubkey> mint authority (none), supply, decimals, is_initialized, COption<Pubkey> freeze authority (none)
+    return bytes(36) + supply.to_bytes(8, "little") + bytes([decimals, 1]) + bytes(36)
+
+
+def token_acc_data(mint: bytes, owner: bytes, amount: int, state: int = 1) -> bytes:
+    # mint, owner, amount, COption delegate, state, COption is_native, delegated amount, COption close authority
+    return mint + owner + amount.to_bytes(8, "little") + bytes(36) + bytes([state]) + bytes(12) + bytes(8) + bytes(36)
+
+
+def scenario_tokens(keys: dict) -> dict:
+    """the LiteSVM scenario of the token vault program (keys from `coldrattle-harness keys`)"""
+    import random
+
+    K = {n: bytes.fromhex(v) for n, v in keys.items() if not n.startswith("bump:")}
+    bump = int(keys["bump:vault"], 16)
+    vk, pda = K["vault"], K["pda:vault"]
+    usdc, other = K["usdc"], K["other"]
+    NK = 64
+    C = [commitment(SEED, vk, k) for k in range(NK)]
+    bal = {"vault_usdc": 0, "alice_usdc": 1_000_000_000, "bob_usdc": 0, "carol_usdc": 0,
+           "vault_other": 0, "alice_other": 9_000_000_000, "bob_other": 0}
+    bal0 = dict(bal)
+    mint_of = {n: (usdc if n.endswith("_usdc") else other) for n in bal}
+    owner_of = {"vault_usdc": pda, "vault_other": pda, "alice_usdc": K["alice"], "alice_other": K["alice"],
+                "bob_usdc": K["bob"], "bob_other": K["bob"], "carol_usdc": K["carol"]}
+    mint_name = {usdc: "usdc", other: "other"}
+    steps = []
+    ctr = [0]
+
+    def step(name, ixs, expect, post=None):
+        s = {"name": name, "ixs": ixs, "expect": expect}
+        if post:
+            s["post"] = post
+        steps.append(s)
+
+    def vix(metas, data):
+        return {"vault": {"metas": metas, "data": data.hex()}}
+
+    def tmetas(src, mint, dst, auth="pda:vault", prog="token", vault="vault", w_src=True, w_dst=True):
+        return [[vault, False, True], [src, False, w_src], [mint, False, False], [dst, False, w_dst],
+                [auth, False, False], [prog, False, False]]
+
+    def tsign(c, src, dst, amount, nxt, mint=None, seed=SEED):
+        m = mint if mint is not None else mint_of[src]
+        return sign(seed, vk, c, digest_tok(vk, m, K[src], K[dst], amount, nxt, c))
+
+    def hashes(c, src, dst, amount, nxt):
+        return verifier_hashes(digest_tok(vk, mint_of[src], K[src], K[dst], amount, nxt, c))
+
+    def state_post():
+        return {"token": {n: bal[n] for n in bal},
+                "data": {"vault": tok_vault_data(ctr[0], C[ctr[0]], bump).hex()},
+                "lamports": {"vault": TRENT}}
+
+    create = {"create": {"from": "payer", "to": "vault", "lamports": TRENT, "space": 56}}
+    init_ok = bytes([0]) + C[0] + bump.to_bytes(8, "little")
+    step("create the vault account (System, owner = program, 56 bytes)", [create], "ok")
+    step("init without the vault's signature", [vix([["vault", False, True]], init_ok)], {"custom": 3})
+    step("init with a wrong data length", [vix([["vault", True, True]], init_ok[:-1])], {"custom": 1})
+    step("init (counter 0, commitment C0, bump)", [vix([["vault", True, True]], init_ok)], "ok",
+         {"data": {"vault": tok_vault_data(0, C[0], bump).hex()}, "lamports": {"vault": TRENT}})
+    step("init again", [vix([["vault", True, True]], bytes([0]) + C[1] + bump.to_bytes(8, "little"))], {"custom": 7})
+
+    dep = 250_000_000
+    bal["alice_usdc"] -= dep
+    bal["vault_usdc"] += dep
+    step("deposit 250 USDC (SPL Transfer from alice to the authority's token account)",
+         [{"spl_transfer": {"from": "alice_usdc", "to": "vault_usdc", "authority": "alice", "amount": dep}}], "ok",
+         {"token": {"vault_usdc": bal["vault_usdc"], "alice_usdc": bal["alice_usdc"]}})
+    dep2 = 3_000_000_000
+    bal["alice_other"] -= dep2
+    bal["vault_other"] += dep2
+    step("deposit 3 OTHER (a second mint, same authority)",
+         [{"spl_transfer": {"from": "alice_other", "to": "vault_other", "authority": "alice", "amount": dep2}}], "ok",
+         {"token": {"vault_other": bal["vault_other"]}})
+
+    amt = 100_000_000
+    good = tsign(0, "vault_usdc", "bob_usdc", amt, C[1])
+    T = tmetas("vault_usdc", "usdc", "bob_usdc")
+    bad = bytearray(good)
+    bad[24 * 11 + 5] ^= 0x80
+    step("token spend: one signature bit flipped", [vix(T, spend_data(amt, C[1], bytes(bad)))], {"custom": 14}, state_post())
+    step("token spend: amount changed after signing", [vix(T, spend_data(amt + 1, C[1], good))], {"custom": 14})
+    step("token spend: destination changed after signing",
+         [vix(tmetas("vault_usdc", "usdc", "carol_usdc"), spend_data(amt, C[1], good))], {"custom": 14})
+    step("token spend: mint changed after signing",
+         [vix(tmetas("vault_usdc", "other", "bob_usdc"), spend_data(amt, C[1], good))], {"custom": 14})
+    step("token spend: source changed after signing",
+         [vix(tmetas("vault_other", "usdc", "bob_usdc"), spend_data(amt, C[1], good))], {"custom": 14})
+    step("token spend: next commitment changed after signing", [vix(T, spend_data(amt, C[2], good))], {"custom": 14})
+    step("token spend: signed with another key",
+         [vix(T, spend_data(amt, C[1], tsign(0, "vault_usdc", "bob_usdc", amt, C[1], seed=b"not the vault's seed")))],
+         {"custom": 14})
+    step("token spend: a SOL-vault signature (tag coldrat1) over the same fields",
+         [vix(T, spend_data(amt, C[1], sign(SEED, vk, 0, digest(vk, K["bob_usdc"], amt, C[1], 0))))], {"custom": 14})
+    step("token spend: Token-2022 as the token program",
+         [vix(tmetas("vault_usdc", "usdc", "bob_usdc", prog="token2022"), spend_data(amt, C[1], good))], {"custom": 15})
+    step("token spend: a fake token program",
+         [vix(tmetas("vault_usdc", "usdc", "bob_usdc", prog="fake"), spend_data(amt, C[1], good))], {"custom": 15})
+    step("token spend: source = destination",
+         [vix(tmetas("vault_usdc", "usdc", "vault_usdc"),
+              spend_data(amt, C[1], tsign(0, "vault_usdc", "vault_usdc", amt, C[1])))], {"custom": 9})
+    step("token spend: next commitment = current (key reuse)",
+         [vix(T, spend_data(amt, C[0], tsign(0, "vault_usdc", "bob_usdc", amt, C[0])))], {"custom": 13})
+    step("token spend: wrong data length", [vix(T, spend_data(amt, C[1], good)[:-1])], {"custom": 1})
+    step("token spend: source passed read-only",
+         [vix(tmetas("vault_usdc", "usdc", "bob_usdc", w_src=False), spend_data(amt, C[1], good))], {"custom": 4})
+    step("token spend: only 5 accounts", [vix(T[:5], spend_data(amt, C[1], good))], {"custom": 2})
+    step("token spend: a vault account of another program (not owned by this one)",
+         [vix(tmetas("vault_usdc", "usdc", "bob_usdc", vault="foreign"), spend_data(amt, C[1], good))], {"custom": 5})
+    step("token spend: a wrong authority account (alice; the program signs only for its PDA)",
+         [vix(tmetas("vault_usdc", "usdc", "bob_usdc", auth="alice"), spend_data(amt, C[1], good))],
+         {"error": "PrivilegeEscalation"}, state_post())
+
+    def ok_spend(label, src, dst, a):
+        c = ctr[0]
+        sig = tsign(c, src, dst, a, C[c + 1])
+        h = hashes(c, src, dst, a, C[c + 1])
+        bal[src] -= a
+        bal[dst] += a
+        ctr[0] += 1
+        step(f"{label} (counter {c}; {h} chain hashes)",
+             [vix(tmetas(src, mint_name[mint_of[src]], dst), spend_data(a, C[c + 1], sig))], "ok", state_post())
+        return sig
+
+    good = ok_spend("token spend 100 USDC to bob", "vault_usdc", "bob_usdc", amt)
+    step("replay the same spend (refused: its next commitment is now the stored one)",
+         [vix(T, spend_data(amt, C[1], good))], {"custom": 13}, state_post())
+    step("replay with another next commitment (refused: bad signature)",
+         [vix(T, spend_data(amt, C[2], good))], {"custom": 14})
+    step("spend with the old counter-0 key again",
+         [vix(T, spend_data(amt, C[2], tsign(0, "vault_usdc", "bob_usdc", amt, C[2])))], {"custom": 14})
+    c = ctr[0]
+    step("valid signature over a source the authority does not own (the Token program refuses: owner mismatch)",
+         [vix(tmetas("alice_usdc", "usdc", "bob_usdc"), spend_data(5, C[c + 1], tsign(c, "alice_usdc", "bob_usdc", 5, C[c + 1])))],
+         {"custom": 4}, state_post())
+    big = bal["vault_usdc"] + 1
+    step("valid signature, more than the balance (the Token program refuses: insufficient funds)",
+         [vix(T, spend_data(big, C[c + 1], tsign(c, "vault_usdc", "bob_usdc", big, C[c + 1])))], {"custom": 1}, state_post())
+    step("valid signature, destination of another mint (the Token program refuses: mint mismatch)",
+         [vix(tmetas("vault_usdc", "usdc", "bob_other"),
+              spend_data(5, C[c + 1], tsign(c, "vault_usdc", "bob_other", 5, C[c + 1])))], {"custom": 3}, state_post())
+    ok_spend("token spend 2 OTHER to bob (second mint, same vault)", "vault_other", "bob_other", 2_000_000_000)
+    ok_spend("token spend 0 USDC to carol (a zero amount is a valid transfer)", "vault_usdc", "carol_usdc", 0)
+
+    # randomized differential cases: a Python model of the program and the Token program predicts each outcome
+    rng = random.Random(20261219)
+    srcs = ["vault_usdc", "vault_other"]
+    dsts = {"vault_usdc": ["bob_usdc", "carol_usdc", "alice_usdc"], "vault_other": ["bob_other", "alice_other"]}
+    for n in range(24):
+        c = ctr[0]
+        src = rng.choice(srcs)
+        dst = rng.choice(dsts[src])
+        a = rng.choice([1, rng.randrange(1, 10_000_000), rng.randrange(0, bal[src] + 2)])
+        kind = rng.choice(["ok", "ok", "ok", "amount", "dest", "flip", "next", "over"])
+        if kind == "over":
+            a = bal[src] + rng.randrange(1, 1000)
+        sig = tsign(c, src, dst, a, C[c + 1])
+        data, metas, expect = spend_data(a, C[c + 1], sig), tmetas(src, mint_name[mint_of[src]], dst), "ok"
+        if kind == "amount":
+            data, expect = spend_data(a + rng.randrange(1, 1000), C[c + 1], sig), {"custom": 14}
+        elif kind == "dest":
+            alt = [d for d in dsts[src] if d != dst][0]
+            metas, expect = tmetas(src, mint_name[mint_of[src]], alt), {"custom": 14}
+        elif kind == "flip":
+            b = bytearray(sig)
+            b[rng.randrange(len(b))] ^= 1 << rng.randrange(8)
+            data, expect = spend_data(a, C[c + 1], bytes(b)), {"custom": 14}
+        elif kind == "next":
+            data, expect = spend_data(a, C[c + 2], sig), {"custom": 14}
+        elif a > bal[src]:
+            expect = {"custom": 1}
+        if expect == "ok":
+            bal[src] -= a
+            bal[dst] += a
+            ctr[0] += 1
+        step(f"random {n}: {kind}, {a} from {src} to {dst} (counter {c})", [vix(metas, data)], expect, state_post())
+    assert ctr[0] + 2 < NK
+
+    accounts = [
+        {"name": "alice", "owner": "system", "lamports": 1_000_000_000},
+        {"name": "bob", "owner": "system", "lamports": 1_000_000_000},
+        {"name": "carol", "owner": "system", "lamports": 1_000_000_000},
+        {"name": "foreign", "owner": "system", "lamports": TRENT, "data": tok_vault_data(0, C[0], bump).hex()},
+        {"name": "usdc", "owner": "token", "lamports": MINT_RENT, "data": mint_data(6, 1_000_000_000).hex()},
+        {"name": "other", "owner": "token", "lamports": MINT_RENT, "data": mint_data(9, 9_000_000_000).hex()},
+    ]
+    for n in bal:
+        accounts.append({"name": n, "owner": "token", "lamports": TOKEN_RENT,
+                         "data": token_acc_data(mint_of[n], owner_of[n], bal0[n]).hex()})
+    return {"packet": 4096, "accounts": accounts, "steps": steps}
+
+
+def cli_tspend(vk: bytes, k: int, mint: bytes, src: bytes, dst: bytes, amount: int, nxt: bytes) -> dict:
+    seed = env_seed()
+    m = digest_tok(vk, mint, src, dst, amount, nxt, k)
+    sig = sign(seed, vk, k, m)
+    assert verify_pk(vk, k, m, sig) == commitment(seed, vk, k)
+    data = spend_data(amount, nxt, sig)
+    assert len(data) == 857
+    return {"digest": m.hex(), "chain_hashes": verifier_hashes(m), "data": data.hex()}
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["scenario"]:
         print(json.dumps(scenario(json.load(open(sys.argv[2]))), indent=1))
+    elif sys.argv[1:2] == ["scenario-tokens"]:
+        print(json.dumps(scenario_tokens(json.load(open(sys.argv[2]))), indent=1))
     elif sys.argv[1:2] == ["selftest"]:
         selftest()
     elif sys.argv[1:2] == ["commit"] and len(sys.argv) == 4:
@@ -243,5 +467,8 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["spend"] and len(sys.argv) == 7:
         a = sys.argv
         print(json.dumps(cli_spend(h32(a[2]), int(a[3]), h32(a[4]), int(a[5]), h32(a[6]))))
+    elif sys.argv[1:2] == ["tspend"] and len(sys.argv) == 9:
+        a = sys.argv
+        print(json.dumps(cli_tspend(h32(a[2]), int(a[3]), h32(a[4]), h32(a[5]), h32(a[6]), int(a[7]), h32(a[8]))))
     else:
         sys.exit(__doc__)
