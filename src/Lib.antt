@@ -16,3 +16,6 @@ pub mod Rules
 pub mod Cert
 pub mod TokVault
 pub mod TokElf
+pub mod TokSpend
+pub mod TokRules
+pub mod TokCert

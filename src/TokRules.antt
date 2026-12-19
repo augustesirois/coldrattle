@@ -1,0 +1,307 @@
+-- THE TOKEN VAULT RULES. What any successful run of the token vault program implies, and what it does.
+-- `runC S e tokens db` is the program's result on the accounts db (cold.Lang); cold.TokCert ties it to
+-- the sBPF bytes. The CPI's callee is `e.callee`: the rules about the vault account hold for ANY
+-- callee (Agave's CPI boundary, svm.Cpi); the rules about token balances take the callee to be the
+-- classic Token program as svm-antt models it (`TokenCallee`, svm.Spl.tokenProgram).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, true, false, cond, not, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr, le, rd-wr_other, rd-wr_same, rd-lt, length-wr, rd-app-l, rd-app-r, rd-le, length-le
+from svm.Account use Db, Ix, Res, ok, err, bind, bind-ok, key, nAccs, ixLen, fld, put, isSigner, isWritable, eqb-refl, outcome,
+  put-other, put-owner, put-lamports, put-same, fld-bytes, fld-lt, mem
+from svm.sBPF.Isa use wadd
+from svm.sBPF.Prog use Env, Loc, PS, setL, binop, b2n
+from svm.Spl use TOKEN_PROGRAM, amount
+from cold.Lang use CProg, execC, runC, K64
+from cold.Wots use wotsOk, wotsPk, K256
+from cold.Fold use sgOf
+from cold.Inv use ok-inj, err-ok, fail-ok, seqs-ok, gstep, nil-ok, pstep2, cite-ok, ev-bin, ev-lit, ev-ixd, ev-ixlen, ev-nacc,
+  ev-signer, ev-writable, ev-keq, ev-dlen, ev-dat, kref-owner, kref-prog, kref-ixd, ceq-t, cle-t, b2n-nz, wfld-ok, wkey-ok
+from cold.Spend use gcmp
+from cold.Rules use either, csplit, KeysOk, tag, inc
+from cold.ShaBlock use or-t-r2, or-t-l
+from cold.TokVault use tokens, initT, spendT, TMAGIC
+from cold.TokSpend use TokChecks, TokSpendOk, spendT-ok, Upd, TIx
+
+-- ==== INIT ====
+abbrev pub TInited : Env → Db → Db
+TInited e db = put 8 (put 32 (put 8 (put 8 db (key e.ix 0) 0 TMAGIC) (key e.ix 0) 8 0) (key e.ix 0) 16 (rd 32 e.ix.ixd 1))
+  (key e.ix 0) 48 (rd 8 e.ix.ixd 33)
+
+abbrev pub TInitOk : Env → Db → Db → Type 0
+TInitOk e db db' = (ixLen e.ix ≡ 41) × (1 ≤ nAccs e.ix)
+  × (isSigner e.ix 0 ≡ true) × (isWritable e.ix 0 ≡ true)
+  × ((db (key e.ix 0)).owner ≡ e.ix.prog)
+  × (native.List.length (db (key e.ix 0)).bytes ≡ 56)
+  × (fld 8 db (key e.ix 0) 0 ≡ 0)
+  × (db' ≡ TInited e db)
+
+pub tinit-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (L : Loc) (r : PS) → execC S e initT (db, L) ≡ ok r → TInitOk e db r.0
+tinit-ok S e db L r h =
+  let g1 = gstep S e _ _ _ _ _ h in
+  let c1 = gcmp e db L _ _ _ g1.0 g1.1 g1.2 in
+  let f1 : ixLen e.ix ≡ 41 = sym (ev-ixlen e db L c1.0 c1.2) ∙ ceq-t _ _ c1.4 ∙ ev-lit e db L _ c1.1 c1.3 in
+  let g2 = gstep S e _ _ _ _ _ g1.3 in
+  let c2 = gcmp e db L _ _ _ g2.0 g2.1 g2.2 in
+  let f2 : 1 ≤ nAccs e.ix = rw (← ev-lit e db L _ c2.0 c2.2, ← ev-nacc e db L c2.1 c2.3) (cle-t _ _ c2.4) in
+  let g3 = gstep S e _ _ _ _ _ g2.3 in
+  let q3 : eqb (b2n (isSigner e.ix 0)) 0 ≡ false = rw (← (ev-signer e db L 0 g3.0 g3.1).1) g3.2 in
+  let g4 = gstep S e _ _ _ _ _ g3.3 in
+  let q4 : eqb (b2n (isWritable e.ix 0)) 0 ≡ false = rw (← (ev-writable e db L 0 g4.0 g4.1).1) g4.2 in
+  let g5 = gstep S e _ _ _ _ _ g4.3 in
+  let k5 = ev-keq e db L _ _ g5.0 g5.1 in
+  let f5 : (db (key e.ix 0)).owner ≡ e.ix.prog =
+    let q : eqb (b2n (eqb k5.0 k5.1)) 0 ≡ false = rw (← k5.4) g5.2 in
+    sym (kref-owner e db 0 k5.0 k5.2).1 ∙ (native.Bool.eqb-eq-true_iff _ _).0 (b2n-nz _ q) ∙ kref-prog e db k5.1 k5.3 in
+  let g6 = gstep S e _ _ _ _ _ g5.3 in
+  let c6 = gcmp e db L _ _ _ g6.0 g6.1 g6.2 in
+  let f6 : native.List.length (db (key e.ix 0)).bytes ≡ 56 = sym (ev-dlen e db L 0 c6.0 c6.2).1 ∙ ceq-t _ _ c6.4 ∙ ev-lit e db L _ c6.1 c6.3 in
+  let g7 = gstep S e _ _ _ _ _ g6.3 in
+  let c7 = gcmp e db L _ _ _ g7.0 g7.1 g7.2 in
+  let f7 : fld 8 db (key e.ix 0) 0 ≡ 0 = sym (ev-dat e db L 0 8 0 c7.0 c7.2).2 ∙ ceq-t _ _ c7.4 ∙ ev-lit e db L _ c7.1 c7.3 in
+  let d1 = put 8 db (key e.ix 0) 0 TMAGIC in
+  let h1 = pstep2 S e _ _ _ r g7.3 (d1, L) (λ t ht.
+    let w = wfld-ok S e 0 8 0 _ _ t ht in w.2 ∙ ap (λ v. (put 8 db (key e.ix 0) 0 v, L)) (ev-lit e db L _ w.0 w.1)) in
+  let d2 = put 8 d1 (key e.ix 0) 8 0 in
+  let h2 = pstep2 S e _ _ _ r h1 (d2, L) (λ t ht.
+    let w = wfld-ok S e 0 8 8 _ _ t ht in w.2 ∙ ap (λ v. (put 8 d1 (key e.ix 0) 8 v, L)) (ev-lit e d1 L _ w.0 w.1)) in
+  let d3 = put 32 d2 (key e.ix 0) 16 (rd 32 e.ix.ixd 1) in
+  let h3 = pstep2 S e _ _ _ r h2 (d3, L) (λ t ht.
+    let w = wkey-ok S e 0 16 _ _ t ht in w.2 ∙ ap (λ v. (put 32 d2 (key e.ix 0) 16 v, L)) (kref-ixd e d2 1 w.0 w.1).1) in
+  let h4 = pstep2 S e _ _ _ r h3 (TInited e db, L) (λ t ht.
+    let w = wfld-ok S e 0 8 48 _ _ t ht in w.2 ∙ ap (λ v. (put 8 d3 (key e.ix 0) 48 v, L)) (ev-ixd e d3 L 8 33 w.0 w.1).1) in
+  (f1, f2, b2n-nz _ q3, b2n-nz _ q4, f5, f6, f7, ap (λ u. u.0) (nil-ok S e _ r h4))
+
+-- ==== THE TWO INSTRUCTIONS ====
+abbrev pub TokOutcome : svm.Runtime.Pda.Sha → Env → Db → Db → Type 0
+TokOutcome S e db db' = ((tag e ≡ 0) × TInitOk e db db') ⊎ ((tag e ≡ 1) × TokSpendOk S e db db')
+
+pub tokens-run : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (L : Loc) (r : PS) → KeysOk e
+  → execC S e tokens (db, L) ≡ ok r → TokOutcome S e db r.0
+unfolding tokens
+tokens-run S e db L r ks h =
+  let g = gstep S e _ _ _ _ _ h in
+  let a = seqs-ok S e _ [] _ r g.3 in
+  let rq : r.0 ≡ a.0.0 = ap (λ u. u.0) (nil-ok S e _ r a.2) in
+  let c = cite-ok S e _ _ _ _ a.0 a.1 in
+  let i = ev-bin e db L _ _ _ c.0 c.1 in
+  let ty : i.0 ≡ tag e = (ev-ixd e db L 1 0 i.0 i.2).1 in
+  let z0 : i.1 ≡ 0 = ev-lit e db L _ i.1 i.3 in
+  either
+    (λ x.
+      let q : eqb (binop svm.sBPF.Prog.ceq i.0 i.1) 0 ≡ false = rw (← i.4) x.0 in
+      inl (sym ty ∙ ceq-t _ _ q ∙ z0, std.Path.subst (λ d. TInitOk e db d) (sym rq) (tinit-ok S e db L a.0 x.1)))
+    (λ x.
+      let c2 = cite-ok S e _ _ _ _ a.0 x.1 in
+      let i2 = ev-bin e db L _ _ _ c2.0 c2.1 in
+      let ty2 : i2.0 ≡ tag e = (ev-ixd e db L 1 0 i2.0 i2.2).1 in
+      let z1 : i2.1 ≡ 1 = ev-lit e db L _ i2.1 i2.3 in
+      either
+        (λ y.
+          let q : eqb (binop svm.sBPF.Prog.ceq i2.0 i2.1) 0 ≡ false = rw (← i2.4) y.0 in
+          inr (sym ty2 ∙ ceq-t _ _ q ∙ z1,
+               std.Path.subst (λ d. TokSpendOk S e db d) (sym rq) (spendT-ok S e db L a.0 ks y.1)))
+        (λ y. fail-ok S e _ _ _ y.1 _)
+        (csplit (eqb c2.0 0) (execC S e spendT (db, L)) _ a.0 c2.2))
+    (csplit (eqb c.0 0) (execC S e initT (db, L)) _ a.0 c.2)
+
+-- the program's result: a success is an init or a token spend, as above
+pub tokens-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e tokens db ≡ ok db' → TokOutcome S e db db'
+unfolding runC
+tokens-ok S e db db' ks h =
+  let b = bind-ok (execC S e tokens (db, λ j. 0)) (λ s. ok s.0) db' h in
+  std.Path.subst (λ d. TokOutcome S e db d) (ok-inj _ _ b.2) (tokens-run S e db (λ j. 0) b.0 ks b.1)
+
+pub tspend-of : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e tokens db ≡ ok db' → tag e ≡ 1
+  → TokSpendOk S e db db'
+tspend-of S e db db' ks h t1 = either (λ x. absurd (omega (x.0, t1))) (λ x. x.1) (tokens-ok S e db db' ks h)
+
+pub tinit-of : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e tokens db ≡ ok db' → tag e ≡ 0
+  → TInitOk e db db'
+tinit-of S e db db' ks h t0 = either (λ x. x.1) (λ x. absurd (omega (x.0, t0))) (tokens-ok S e db db' ks h)
+
+-- ==== THE CALLEE ====
+-- TRUSTED for the token rules: the CPI's callee is the classic Token program, as svm-antt models it
+-- (svm.Spl.tokenProgram: TransferChecked, with SPL's account checks and exact balance effects)
+abbrev pub TokenCallee : (Ix → Db → Res Db) → Type 0
+TokenCallee f = (cix : Ix) (d : Db) → f cix d ≡ svm.Spl.tokenProgram cix d
+
+-- what a successful TransferChecked required
+pub tc-facts : (ix : Ix) (d p : Db) → svm.Spl.transferChecked ix d ≡ ok p
+  → (eqb (d (key ix 0)).owner ix.prog ≡ true) × (eqb (d (key ix 2)).owner ix.prog ≡ true)
+    × (eqb (key ix 1) (fld 32 d (key ix 0) 0) ≡ true) × (eqb (fld 32 d (key ix 0) 32) (key ix 3) ≡ true)
+unfolding svm.Spl.transferChecked
+tc-facts ix d p h = let q = svm.Contract.step-ok _ _ d p h in unfold svm.Spl.tcChecks svm.Account.allOk in grind_qf (q.0)
+
+-- the CPI's accounts are the spend's accounts 1 to 4
+pub tix-key : (e : Env) (a dec : ℕ)
+  → (key (TIx e a dec) 0 ≡ key e.ix 1) × (key (TIx e a dec) 1 ≡ key e.ix 2) × (key (TIx e a dec) 2 ≡ key e.ix 3) × (key (TIx e a dec) 3 ≡ key e.ix 4)
+unfolding key svm.sBPF.Prog.cpiIx
+tix-key e a dec = (refl, refl, refl, refl)
+
+-- and its data is TransferChecked(a, dec)
+pub tix-data : (e : Env) (a dec : ℕ) → a < 256 ^ 8 → (rd 1 (TIx e a dec).ixd 0 ≡ 12) × (rd 8 (TIx e a dec).ixd 1 ≡ a)
+unfolding svm.sBPF.Prog.cpiIx
+tix-data e a dec al =
+  let R = le 8 a ++ (le 1 dec ++ []) in
+  let r0 = rd-app-r 8 (le 1 12) R 0 in
+  let r1 = rw (length-le 1 12) at r0 in
+  (rd-app-l 1 (le 1 12) R 0 (omega (length-le 1 12)) ∙ rd-le 1 12 omega,
+   r1 ∙ rd-app-l 8 (le 8 a) (le 1 dec ++ []) 0 (omega (length-le 8 a)) ∙ rd-le 8 a al)
+
+-- the vault update writes the vault only
+pub upd-other : (e : Env) (db : Db) (c j : ℕ) → (j ≡ key e.ix 0 → ⊥) → Upd e db c j ≡ db j
+upd-other e db c j n = put-other 32 _ (key e.ix 0) 16 _ j n ∙ put-other 8 db (key e.ix 0) 8 _ j n
+
+pub upd-owner : (e : Env) (db : Db) (c j : ℕ) → (Upd e db c j).owner ≡ (db j).owner
+upd-owner e db c j = put-owner 32 _ (key e.ix 0) 16 _ j ∙ put-owner 8 db (key e.ix 0) 8 _ j
+
+pub upd-lamports : (e : Env) (db : Db) (c j : ℕ) → (Upd e db c j).lamports ≡ (db j).lamports
+upd-lamports e db c j = put-lamports 32 _ (key e.ix 0) 16 _ j ∙ put-lamports 8 db (key e.ix 0) 8 _ j
+
+-- ==== THE RULES ====
+-- (T-a) a token spend succeeds only if the WOTS signature verifies, against the stored commitment, on
+--       exactly (vault, mint, source, destination, amount, next commitment, counter)
+pub rule-T-a-signature : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e tokens db ≡ ok db' → tag e ≡ 1
+  → wotsOk S (key e.ix 0) (fld 8 db (key e.ix 0) 8)
+      (cold.TokVault.msgT S (key e.ix 0) (key e.ix 2) (key e.ix 1) (key e.ix 3) (rd 8 e.ix.ixd 1) (rd 32 e.ix.ixd 9) (fld 8 db (key e.ix 0) 8))
+      (sgOf e) (fld 32 db (key e.ix 0) 16) ≡ true
+rule-T-a-signature S e db db' ks h t1 = rw ((tspend-of S e db db' ks h t1).1) (eqb-refl _)
+
+-- (T-b) whatever the callee does, the vault account ends with counter + 1 and the next commitment,
+--       keeps its owner, and loses no lamports (Agave's CPI boundary: no reentrancy, svm.Cpi)
+pub rule-T-b-vault : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → (e.ix.prog ≡ TOKEN_PROGRAM → ⊥)
+  → runC S e tokens db ≡ ok db' → tag e ≡ 1
+  → ((db' (key e.ix 0)).bytes ≡ wr 32 (wr 8 (db (key e.ix 0)).bytes 8 (fld 8 db (key e.ix 0) 8 + 1)) 16 (rd 32 e.ix.ixd 9))
+    × ((db' (key e.ix 0)).owner ≡ (db (key e.ix 0)).owner)
+    × ((db (key e.ix 0)).lamports ≤ (db' (key e.ix 0)).lamports)
+unfolding svm.sBPF.Prog.cpiIx
+rule-T-b-vault S e db db' ks nt h t1 =
+  let sp = tspend-of S e db db' ks h t1 in
+  let ck = sp.0 in
+  let C = fld 8 db (key e.ix 0) 8 in
+  let N = rd 32 e.ix.ixd 9 in
+  let d1 = put 8 db (key e.ix 0) 8 (wadd C 1) in
+  let own : (Upd e db C (key e.ix 0)).owner ≡ e.ix.prog = upd-owner e db C (key e.ix 0) ∙ ck.2 in
+  let oth : key e.ix 5 ≡ e.ix.prog → ⊥ = λ q. nt (sym q ∙ ck.9) in
+  let c = svm.Cpi.invoke-caller-owned e.callee e.ix.prog _ (Upd e db C) db' (key e.ix 0) sp.2 own oth in
+  (c.0 ∙ put-same 32 d1 (key e.ix 0) 16 N ∙ ap (λ b. wr 32 b 16 N) (put-same 8 db (key e.ix 0) 8 (wadd C 1))
+     ∙ ap (λ v. wr 32 (wr 8 (db (key e.ix 0)).bytes 8 v) 16 N) (inc C (fld-lt 8 db (key e.ix 0) 8) ck.10),
+   c.1 ∙ upd-owner e db C (key e.ix 0),
+   omega (c.2, upd-lamports e db C (key e.ix 0)))
+
+-- (T-c) with the Token program as the callee: a token spend moves exactly `amount` tokens from the
+--       source token account to the destination; the source holds the signed mint and belongs to the
+--       authority account (account 4: the vault's PDA, which the runtime lets only this program sign
+--       for); both are Token accounts; every account but the vault, source and destination is untouched
+pub rule-T-c-tokens : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → TokenCallee e.callee
+  → (e.ix.prog ≡ TOKEN_PROGRAM → ⊥) → runC S e tokens db ≡ ok db' → tag e ≡ 1
+  → (amount db' (key e.ix 1) + rd 8 e.ix.ixd 1 ≡ amount db (key e.ix 1))
+    × (amount db' (key e.ix 3) ≡ amount db (key e.ix 3) + rd 8 e.ix.ixd 1)
+    × ((db (key e.ix 1)).owner ≡ TOKEN_PROGRAM) × ((db (key e.ix 3)).owner ≡ TOKEN_PROGRAM)
+    × (fld 32 db (key e.ix 1) 0 ≡ key e.ix 2) × (fld 32 db (key e.ix 1) 32 ≡ key e.ix 4)
+    × ((j : ℕ) → (j ≡ key e.ix 0 → ⊥) → (j ≡ key e.ix 1 → ⊥) → (j ≡ key e.ix 3 → ⊥) → db' j ≡ db j)
+unfolding svm.sBPF.Prog.cpiIx svm.Cpi.restrict mem
+rule-T-c-tokens S e db db' ks tc nt h t1 =
+  let sp = tspend-of S e db db' ks h t1 in
+  let ck = sp.0 in
+  let C = fld 8 db (key e.ix 0) 8 in
+  let A = rd 8 e.ix.ixd 1 in
+  let D = fld 1 db (key e.ix 2) 44 in
+  let d = Upd e db C in
+  let tk = tix-key e A D in
+  let td = tix-data e A D (rd-lt 8 e.ix.ixd 1) in
+  let q = svm.Cpi.invoke-ok e.callee e.ix.prog (TIx e A D) d db' sp.2 in
+  let tr : svm.Spl.transferChecked (TIx e A D) d ≡ ok q.0 = sym (svm.Spl.tokenProgram-tc (TIx e A D) d td.0) ∙ sym (tc (TIx e A D) d) ∙ q.1 in
+  let n13 : key e.ix 1 ≡ key e.ix 3 → ⊥ = (eqb-eq-false_iff _ _).0 ck.8 in
+  let mv = svm.Spl.tc-moves (TIx e A D) d q.0 tr (λ z. n13 (sym tk.0 ∙ z ∙ tk.2)) in
+  let tf = tc-facts (TIx e A D) d q.0 tr in
+  let ow1 : (d (key e.ix 1)).owner ≡ key e.ix 5 = (eqb-eq-true_iff _ _).0 (std.Path.subst (λ k. eqb (d k).owner (key e.ix 5) ≡ true) tk.0 tf.0) in
+  let ow3 : (d (key e.ix 3)).owner ≡ key e.ix 5 = (eqb-eq-true_iff _ _).0 (std.Path.subst (λ k. eqb (d k).owner (key e.ix 5) ≡ true) tk.2 tf.1) in
+  let nk : (j : ℕ) → (d j).owner ≡ key e.ix 5 → j ≡ key e.ix 0 → ⊥ = λ j o z.
+    nt (sym ck.2 ∙ sym (upd-owner e db C (key e.ix 0)) ∙ ap (λ k. (d k).owner) (sym z) ∙ o ∙ ck.9) in
+  let n10 = nk (key e.ix 1) ow1 in
+  let n30 = nk (key e.ix 3) ow3 in
+  let dk1 : d (key e.ix 1) ≡ db (key e.ix 1) = upd-other e db C (key e.ix 1) n10 in
+  let dk3 : d (key e.ix 3) ≡ db (key e.ix 3) = upd-other e db C (key e.ix 3) n30 in
+  let r : (j : ℕ) → db' j ≡ cond (mem j (TIx e A D).accs) (q.0 j) (d j) = λ j. sym (ap (λ x. x j) q.3) in
+  let m1 : mem (key e.ix 1) (TIx e A D).accs ≡ true = or-t-l _ _ (eqb-refl (key e.ix 1)) in
+  let m3 : mem (key e.ix 3) (TIx e A D).accs ≡ true = or-t-r2 _ _ (or-t-r2 _ _ (or-t-l _ _ (eqb-refl (key e.ix 3)))) in
+  let p1 : db' (key e.ix 1) ≡ q.0 (key e.ix 1) = r (key e.ix 1) ∙ ap (λ b. cond b (q.0 (key e.ix 1)) (d (key e.ix 1))) m1 in
+  let p3 : db' (key e.ix 3) ≡ q.0 (key e.ix 3) = r (key e.ix 3) ∙ ap (λ b. cond b (q.0 (key e.ix 3)) (d (key e.ix 3))) m3 in
+  let x1 : amount q.0 (key e.ix 1) + A ≡ amount d (key e.ix 1) =
+    std.Path.subst (λ k. amount q.0 k + A ≡ amount d k) tk.0 (std.Path.subst (λ a. amount q.0 (key (TIx e A D) 0) + a ≡ amount d (key (TIx e A D) 0)) td.1 mv.0) in
+  let x3 : amount q.0 (key e.ix 3) ≡ amount d (key e.ix 3) + A =
+    std.Path.subst (λ k. amount q.0 k ≡ amount d k + A) tk.2 (std.Path.subst (λ a. amount q.0 (key (TIx e A D) 2) ≡ amount d (key (TIx e A D) 2) + a) td.1 mv.1) in
+  let y1 : amount db' (key e.ix 1) ≡ amount q.0 (key e.ix 1) = fld-bytes 8 q.0 db' (key e.ix 1) 64 (ap (λ a. a.bytes) p1) in
+  let y3 : amount db' (key e.ix 3) ≡ amount q.0 (key e.ix 3) = fld-bytes 8 q.0 db' (key e.ix 3) 64 (ap (λ a. a.bytes) p3) in
+  let z1 : amount d (key e.ix 1) ≡ amount db (key e.ix 1) = fld-bytes 8 db d (key e.ix 1) 64 (ap (λ a. a.bytes) dk1) in
+  let z3 : amount d (key e.ix 3) ≡ amount db (key e.ix 3) = fld-bytes 8 db d (key e.ix 3) 64 (ap (λ a. a.bytes) dk3) in
+  let mi : key e.ix 2 ≡ fld 32 d (key e.ix 1) 0 =
+    (eqb-eq-true_iff _ _).0 (std.Path.subst (λ k. eqb (key e.ix 2) (fld 32 d k 0) ≡ true) tk.0 (std.Path.subst (λ k. eqb k (fld 32 d (key (TIx e A D) 0) 0) ≡ true) tk.1 tf.2)) in
+  let au : fld 32 d (key e.ix 1) 32 ≡ key e.ix 4 =
+    (eqb-eq-true_iff _ _).0 (std.Path.subst (λ k. eqb (fld 32 d k 32) (key e.ix 4) ≡ true) tk.0 (std.Path.subst (λ k. eqb (fld 32 d (key (TIx e A D) 0) 32) k ≡ true) tk.3 tf.3)) in
+  (omega (x1, y1, z1), omega (x3, y3, z3),
+   sym (upd-owner e db C (key e.ix 1)) ∙ ow1 ∙ ck.9, sym (upd-owner e db C (key e.ix 3)) ∙ ow3 ∙ ck.9,
+   sym (fld-bytes 32 db d (key e.ix 1) 0 (ap (λ a. a.bytes) dk1)) ∙ sym mi,
+   sym (fld-bytes 32 db d (key e.ix 1) 32 (ap (λ a. a.bytes) dk1)) ∙ au,
+   λ j n0 n1 n3. r j ∙ svm.sBPF.Tail.by-cases (mem j (TIx e A D).accs)
+     (λ m. ap (λ b. cond b (q.0 j) (d j)) m ∙ mv.2 j (λ z. n1 (z ∙ tk.0)) (λ z. n3 (z ∙ tk.2)) ∙ upd-other e db C j n0)
+     (λ m. ap (λ b. cond b (q.0 j) (d j)) m ∙ upd-other e db C j n0))
+
+-- (T-d) a failed run changes nothing: the runtime's commit (svm.Account.outcome) keeps the accounts;
+--       a run that faults in the CPI aborts the transaction (cold.TokCert)
+pub rule-T-d-failure : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (w : List ℕ) (c : ℕ) → runC S e tokens db ≡ err c
+  → outcome db w (runC S e tokens db) ≡ db
+unfolding outcome
+rule-T-d-failure S e db w c h = rw h refl
+
+-- (T-e) init cannot run on an initialized vault, and a spend needs one
+pub rule-T-e-no-reinit : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e tokens db ≡ ok db'
+  → fld 8 db (key e.ix 0) 0 ≡ TMAGIC → (tag e ≡ 1) × TokSpendOk S e db db'
+rule-T-e-no-reinit S e db db' ks h m = either (λ x. absurd (omega (x.1.6, m))) (λ x. x) (tokens-ok S e db db' ks h)
+
+pub rule-T-e-spend-needs-init : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e tokens db ≡ ok db' → tag e ≡ 1
+  → fld 8 db (key e.ix 0) 0 ≡ TMAGIC
+rule-T-e-spend-needs-init S e db db' ks h t1 = (tspend-of S e db db' ks h t1).0.4
+
+-- (T-f) a token spend raises the counter by one and replaces the commitment by a different one; the
+--       message it verified includes the old counter, so the same signature cannot pass again
+pub rule-T-f-counter : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → (e.ix.prog ≡ TOKEN_PROGRAM → ⊥)
+  → runC S e tokens db ≡ ok db' → tag e ≡ 1
+  → (fld 8 db' (key e.ix 0) 8 ≡ fld 8 db (key e.ix 0) 8 + 1)
+    × (fld 32 db' (key e.ix 0) 16 ≡ rd 32 e.ix.ixd 9)
+    × (eqb (rd 32 e.ix.ixd 9) (fld 32 db (key e.ix 0) 16) ≡ false)
+unfolding fld
+rule-T-f-counter S e db db' ks nt h t1 =
+  let ck = (tspend-of S e db db' ks h t1).0 in
+  let b = rule-T-b-vault S e db db' ks nt h t1 in
+  let B = (db (key e.ix 0)).bytes in
+  let c1 = fld 8 db (key e.ix 0) 8 + 1 in
+  let cl : c1 < 256 ^ 8 = omega (fld-lt 8 db (key e.ix 0) 8, inc _ (fld-lt 8 db (key e.ix 0) 8) ck.10) in
+  let len1 : native.List.length (wr 8 B 8 c1) ≡ 56 = length-wr 8 B 8 c1 ∙ ck.3 in
+  (ap (λ m. rd 8 m 8) b.0 ∙ rd-wr_other 8 32 (wr 8 B 8 c1) 16 (rd 32 e.ix.ixd 9) 8 (inl omega) ∙ rd-wr_same 8 B 8 c1 (omega ck.3) cl,
+   ap (λ m. rd 32 m 16) b.0 ∙ rd-wr_same 32 (wr 8 B 8 c1) 16 (rd 32 e.ix.ixd 9) (omega len1) (rd-lt 32 e.ix.ixd 9),
+   ck.11)
+
+-- (T-g) lamports: with the Token program as the callee, a token spend moves none; an init moves none
+pub rule-T-g-spend-lamports : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → TokenCallee e.callee
+  → runC S e tokens db ≡ ok db' → tag e ≡ 1 → (j : ℕ) → (db' j).lamports ≡ (db j).lamports
+rule-T-g-spend-lamports S e db db' ks tc h t1 j =
+  let sp = tspend-of S e db db' ks h t1 in
+  let C = fld 8 db (key e.ix 0) 8 in
+  let cix = TIx e (rd 8 e.ix.ixd 1) (fld 1 db (key e.ix 2) 44) in
+  let bl = svm.Shape.invoke-bl e.callee e.ix.prog cix (Upd e db C) db'
+             (λ p hp. svm.Shape.token-bl cix (Upd e db C) p (sym (tc cix (Upd e db C)) ∙ hp)) sp.2 in
+  ap (λ a. a.lamports) ((bl j).0) ∙ upd-lamports e db C j
+
+pub rule-T-g-init-lamports : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e tokens db ≡ ok db' → tag e ≡ 0
+  → (j : ℕ) → (db' j).lamports ≡ (db j).lamports
+rule-T-g-init-lamports S e db db' ks h t0 j =
+  let d = (tinit-of S e db db' ks h t0).7 in
+  ap (λ x. (x j).lamports) d
+    ∙ put-lamports 8 _ (key e.ix 0) 48 _ j ∙ put-lamports 32 _ (key e.ix 0) 16 _ j ∙ put-lamports 8 _ (key e.ix 0) 8 0 j
+    ∙ put-lamports 8 db (key e.ix 0) 0 TMAGIC j

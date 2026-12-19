@@ -1,0 +1,51 @@
+-- THE TOKEN VAULT CERTIFICATE. The sBPF code `compileC tokens` (the text of cold.TokElf.tokElf, the
+-- deployed coldtokens.so), started on any instruction and accounts, either halts or faults in its CPI.
+-- If it halts it either returns 0 with the accounts the token vault program computes, and those are
+-- an init or a token spend as cold.TokRules describes, or returns an error code (and the runtime keeps
+-- the accounts: cold.TokRules.rule-T-d-failure). A fault aborts the whole transaction.
+--
+-- Trusted, as hypotheses: those of cold.Cert.coldrattle (svm-antt's loader and runtime model, HostSha,
+-- SHA-256 as an abstract function), plus
+--   HostCpi     (cold.CpiBlock) the host's sol_invoke_signed_c decodes the request with Agave's C ABI
+--               and applies Agave's CPI account rules, or aborts; PDA signing is not modelled
+--   TokenCallee (cold.TokRules) the callee is the classic Token program as svm-antt models it
+--               (svm.Spl.tokenProgram); from it, the callee keeps account shapes (`keepsT`)
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Ix, ok, err
+from svm.Serial use image
+from svm.Runtime.Pda use Sha
+from svm.sBPF.Isa use Cfg, St, halted, faulted, U64
+from svm.sBPF.Sim use Ctx
+from cold.Lang use compileC, runC
+from cold.ShaBlock use HostSha
+from cold.CpiBlock use HostCpi, CalleeKeeps
+from cold.CompileC use compileT-ok
+from cold.TokVault use tokens, tokens-wf
+from cold.TokRules use TokOutcome, tokens-ok, TokenCallee
+from cold.Rules use either
+
+-- the Token model keeps every account's length, owner, executable flag and lamports
+pub keepsT : (X : Ctx) → TokenCallee X.callee → CalleeKeeps X
+keepsT X tc cix db d h sm =
+  let bl = svm.Shape.invoke-bl X.callee X.ix.prog cix db d (λ p hp. svm.Shape.token-bl cix db p (sym (tc cix db) ∙ hp)) h in
+  λ k. ((bl k).1 ∙ (sm k).0, ap (λ a. a.owner) ((bl k).0) ∙ (sm k).1, ap (λ a. a.executable) ((bl k).0) ∙ (sm k).2,
+        rw (ap (λ a. a.lamports) ((bl k).0)) (sm k).3)
+
+pub coldtokens : (S : Sha) (X : Ctx) (C : Cfg) → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
+  → svm.sBPF.Correct.CfgOk X C → svm.sBPF.CorrectP.HostOk X C → HostSha S C → HostCpi X C → TokenCallee X.callee
+  → C.code ≡ compileC tokens
+  → (t : St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (image X.ix X.db0)) t
+    × (((t.stat ≡ halted)
+        × (((db' : Db) × (runC S (svm.sBPF.Sim.envOf X) tokens X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ image X.ix db')
+              × TokOutcome S (svm.sBPF.Sim.envOf X) X.db0 db')
+           ⊎ (runC S (svm.sBPF.Sim.envOf X) tokens X.db0 ≡ err (t.regs 0))))
+       ⊎ (t.stat ≡ faulted))
+coldtokens S X C wx lam co ho hs hc tc ec =
+  let r = compileT-ok S X C tokens wx lam co ho hs (λ z. (hc, keepsT X tc)) tokens-wf ec in
+  (r.0, r.1,
+   either
+     (λ x. inl (x.0, either (λ y. inl (y.0, y.1, y.2, y.3, tokens-ok S (svm.sBPF.Sim.envOf X) X.db0 y.0 wx.2 y.1)) (λ y. inr y) x.1))
+     (λ x. inr x.0)
+     r.2)
