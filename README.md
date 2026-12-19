@@ -82,7 +82,7 @@ Behind them:
 
 The worst-case bound comes from the code, not from a sample: every one of the 34 × 255 chain iterations runs, and only the number that hash varies. It is never measured directly, because a digest with `S ≥ 7,936` cannot be ground out.
 
-The proof library: 22 modules, about 3,200 lines of AnTT, 302 declarations (the SOL vault and the token vault).
+The proof library: 22 modules, about 3,400 lines of AnTT, 314 declarations (the SOL vault and the token vault).
 
 ## Tests
 
@@ -90,12 +90,13 @@ The proof library: 22 modules, about 3,200 lines of AnTT, 302 declarations (the 
 
 ## Token vaults
 
-A second program, `coldtokens`, holds SPL tokens (USDC or any classic SPL token) under the same rule: they move only with a WOTS signature. It is built from the same proof library and proved the same way, down to its bytes (`cold.TokCert.coldtokens`, rules T-a to T-g in `cold.TokRules`). The SOL vault above is not changed: same program, same bytes, same theorems.
+A second program, `coldtokens`, holds SPL tokens (USDC or any classic SPL token, and Token-2022 tokens) under the same rule: they move only with a WOTS signature. It is built from the same proof library and proved the same way, down to its bytes (`cold.TokCert.coldtokens`, rules T-a to T-g and T-c2 in `cold.TokRules`). The SOL vault above is not changed: same program, same bytes, same theorems.
 
 * The vault is a 56-byte account owned by `coldtokens` (magic `coldtkv1`, counter, commitment, PDA bump). Its token accounts belong to the PDA of seeds `[vault, bump]`, which only `coldtokens` can sign for. Deposits are plain SPL transfers.
-* A token spend (op 1) checks a WOTS signature of `SHA-256("coldtok1" ‖ vault ‖ mint ‖ source ‖ destination ‖ amount ‖ next commitment ‖ counter)`, with the SOL vault's verifier, stores the next commitment and counter + 1, then makes one CPI: the classic Token program's `TransferChecked`, signed by the PDA. Token-2022 and any other program in the Token program's place are refused.
-* New trusted hypotheses: `HostCpi` (the `sol_invoke_signed_c` syscall follows Agave's C ABI and CPI rules, or aborts) and `TokenCallee` (the callee is svm-antt's Token model). PDA signing is not modelled.
-* `coldtokens.so`: 83,776 bytes, sha256 `5446ad216fcf9db168f0e1d597c20596e47b228e4f297bf6176e9be8658ec695`. Tested in LiteSVM with real SPL mints (57 steps). A token spend is 1,265 bytes, over the legacy 1,232-byte limit: it needs the v2 transaction format (Edgenet) or a v0 transaction with an address lookup table.
+* A token spend (op 1) checks a WOTS signature of `SHA-256("coldtok1" ‖ vault ‖ mint ‖ source ‖ destination ‖ amount ‖ next commitment ‖ counter)`, with the SOL vault's verifier, stores the next commitment and counter + 1, then makes one CPI: `TransferChecked` on the classic Token program or Token-2022, signed by the PDA. Any other program in that place is refused.
+* Token-2022: the vault sends exactly the signed amount; a transfer-fee token delivers that amount minus its fee; transfer-hook and non-transferable tokens cannot be spent (nothing changes). **A token whose mint has a permanent delegate can be moved out of the vault by that delegate without a signature**; no vault can prevent this, so a wallet should warn before such a deposit (docs/TOKENS.md).
+* New trusted hypotheses: `HostCpi` (the `sol_invoke_signed_c` syscall follows Agave's C ABI and CPI rules, or aborts) and `TokenCallee` (the callee is svm-antt's Token model, or for Token-2022 does what `cold.TokRules.Spec22` states). PDA signing is not modelled.
+* `coldtokens.so`: 84,424 bytes, sha256 `771b45e9fad91ad8a92566929ab0f10f861296d8c69aa03890f7b4e8a6a9a0de`. Tested in LiteSVM with real SPL and Token-2022 mints (66 steps). A token spend is 1,265 bytes, over the legacy 1,232-byte limit: it needs the v2 transaction format (Edgenet) or a v0 transaction with an address lookup table.
 
 The design, every theorem and the full trusted base are in [`docs/TOKENS.md`](docs/TOKENS.md).
 
@@ -103,7 +104,7 @@ The design, every theorem and the full trusted base are in [`docs/TOKENS.md`](do
 
 Coldrattle is deployed on [Edgenet](https://edgenet.solana.com), a Solana test network that runs sBPF v3, at `HmG7PP338D3NUQJ2oZkiGgtdH6onGAZgxoEFadWBT8up`. The onchain bytes have the sha256 above. In the same run, a real vault was created, initialized and funded, then paid out twice with WOTS signatures, and a replayed spend was refused. A throwaway ML-DSA-44 key (a SIMD-0759 typed signer) paid for and signed every transaction, the deploy included. The vault's own ed25519 key signed only create and init; the funds left the vault only on WOTS signatures. The program ID, every txid, the compute units and the balances are in [`evidence/edgenet/README.md`](evidence/edgenet/README.md). The workflow is `.github/workflows/deploy-edgenet.yml`.
 
-The token vault is deployed next to it at `DLSGZXT4NpT1SWVp7579VxQFSiw2bwDRhV9QPtH8T8zV` (onchain bytes = the `coldtokens.so` sha256 above). A live run made a test mint, deposited 600 tokens into a vault, paid out 100 and 250 tokens on WOTS signatures through the Token program, and refused a replay: [`evidence/edgenet/TOKENS.md`](evidence/edgenet/TOKENS.md).
+An earlier build of the token vault, classic SPL tokens only (sha256 `5446ad21…c695`), is deployed next to it at `DLSGZXT4NpT1SWVp7579VxQFSiw2bwDRhV9QPtH8T8zV`. A live run made a test mint, deposited 600 tokens into a vault, paid out 100 and 250 tokens on WOTS signatures through the Token program, and refused a replay: [`evidence/edgenet/TOKENS.md`](evidence/edgenet/TOKENS.md).
 
 Edgenet SOL comes from airdrops, and the network is expected to be wiped around 2026-12-24. Devnet and mainnet do not run sBPF v3 programs yet.
 
