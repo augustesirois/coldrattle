@@ -4,6 +4,8 @@
 
 A quantum-safe Solana vault, proved in AnTT (the proof checker of Anthropic's [Rattle](https://github.com/anthropics/rattle)) down to the sBPF bytes it deploys.
 
+**Wallet:** [coldrattle.xyz](https://coldrattle.xyz) · **X:** [@coldrattlesol](https://x.com/coldrattlesol)
+
 Funds sit in a program-owned account. Only a Winternitz one-time signature (WOTS) can move them, and a WOTS signature uses nothing but SHA-256. A quantum computer does not break it the way it breaks ed25519.
 
 **Status: experimental and unaudited. Do not hold real funds in it.** Coldrattle is strict sBPF v3. Devnet, testnet and mainnet do not have the sBPF v3 feature active yet, so it runs only on Edgenet, a test network (see "Live on Edgenet" below). Its bytes are also tested in LiteSVM (below). The proofs are complete for the rules listed below. Each rule rests on the trusted base listed further down, and the cryptography itself is not proved.
