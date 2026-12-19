@@ -49,12 +49,16 @@ fit8 e o h l = rw h ((native.Bool.leb-eq-true_iff (o + 8) 857).1 l)
 pub rd24 : (d : List ℕ) (o : ℕ) → rd 24 d o ≡ rd 8 d o + K64 * (rd 8 d (o + 8) + K64 * rd 8 d (o + 16))
 rd24 d o = rw (svm.sBPF.Words.rd-split 8 16 d o, svm.sBPF.Words.rd-split 8 8 d (o + 8), let q : o + 8 + 8 ≡ o + 16 = omega in q) refl
 
+pub walk-cong : (S : Sha) (a a' b b' d d' x x' : ℕ) → a ≡ a' → b ≡ b' → d ≡ d' → x ≡ x'
+  → walk S a b d 255 0 x ≡ walk S a' b' d' 255 0 x'
+walk-cong S a a' b b' d d' x x' ea eb ed ex = rw (ea, eb, ed, ex) refl
+
 -- ==== THE BLOCK ====
 pub block-ok : (S : Sha) (e : Env) (db : Db) (c vk n R s A : ℕ) (L : Loc) → ixLen e.ix ≡ 857 → n < 34
   → s + 255 < K64 → A < K256 → Pre e c vk n R s A L
   → (L2 : Loc) × (execC S e block (db, L) ≡ ok (db, L2))
     × Pre e c vk (suc n) (R / 256) (s + (255 - R % 256)) (foldStep S vk c e n R A) L2
-unfolding execC svm.sBPF.Prog.exec svm.sBPF.Prog.ev svm.sBPF.Prog.binop setL wadd wsub wmul
+unfolding execC svm.sBPF.Prog.exec svm.sBPF.Prog.ev svm.sBPF.Prog.binop setL wadd wsub wmul vals
 block-ok S e db c vk n R s A L eix nl sl al p =
   let x0 = L 0 % 256 in
   let L1 = setL L 10 x0 in
@@ -83,4 +87,24 @@ block-ok S e db c vk n R s A L eix nl sl al p =
   let L15 = set4 L14 32 h in
   let L16 = setL L15 13 (wadd (L' 13) 256) in
   let L17 = setL L16 14 (wadd (L' 14) 24) in
-  ?todo
+  let k = lp.3 in
+  let EX : execC S e block (db, L) ≡ ok (db, L17) =
+    rw (fit8 e o eix (omega ol), fit8 e (wadd o 8) eix (rw o8 (omega ol)), fit8 e (wadd o 16) eix (rw o16 (omega ol)), lp.1) refl in
+  let e-d : x0 ≡ R % 256 = omega (p.2, p.3.0) in
+  let e-tb : wadd (wmul (L 5) 65536) (L 13) ≡ tbase c n = rw (p.0, p.5) refl in
+  let e-x : xOf Lz ≡ rd 24 e.ix.ixd (41 + 24 * n) = rw (o8, o16, p.6) (sym (rd24 e.ix.ixd (41 + 24 * n))) in
+  let xe : xOf L' ≡ walk S vk (tbase c n) (R % 256) 255 0 (rd 24 e.ix.ixd (41 + 24 * n)) =
+    lp.2 ∙ walk-cong S _ _ _ _ _ _ _ _ p.1 e-tb e-d e-x in
+  let a1 : aOf L17 ≡ h = omega (S.lt (le (8 * 7) (vals L14 25 7))) in
+  let a2 : vals L14 25 7 ≡ xOf L' + K192 * aOf L' = omega in
+  let a3 : aOf L' ≡ A = rw (k 32 refl, k 33 refl, k 34 refl, k 35 refl) p.7 in
+  (L17, EX,
+   (k 5 refl ∙ p.0,
+    rw (k 20 refl, k 21 refl, k 22 refl, k 23 refl) p.1,
+    rw (k 0 refl, k 1 refl, k 2 refl, k 3 refl) (omega (p.2, p.3.0, p.3.1, p.3.2, p.3.3)),
+    (rw (k 0 refl) omega, rw (k 1 refl) omega, rw (k 2 refl) omega, rw (k 3 refl) omega),
+    rw (k 9 refl) (omega (p.4, p.2, p.3.0, sl)),
+    rw (k 13 refl) (omega (p.5, nl)),
+    rw (k 14 refl) (omega (p.6, nl)),
+    a1 ∙ ap (λ v. S.h (le 56 v)) (a2 ∙ rw (xe, a3) refl),
+    (omega, omega, omega, omega)))
