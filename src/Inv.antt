@@ -270,3 +270,7 @@ pub pstep2 : (S : svm.Runtime.Pda.Sha) (e : Env) (p : CProg) (ps : List CProg) (
 pstep2 S e p ps s r h u f =
   let a = seqs-ok S e p ps s r h in
   std.Path.subst (λ v. execC S e (seqs ps) v ≡ ok r) (f a.0 a.1) a.2
+
+pub fail-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (c : ℕ) (s t : PS) → execC S e (prim (svm.sBPF.Prog.fail c)) s ≡ ok t → (x : Type 0) → x
+unfolding execC svm.sBPF.Prog.exec
+fail-ok S e c s t h x = err-ok c t h x

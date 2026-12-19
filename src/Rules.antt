@@ -15,7 +15,7 @@ from cold.Lang use CProg, execC, runC, K64
 from cold.Vault use vault, initP, spendP, checksP, msgP, verifyP, effectsP, MAGIC, RENT, UMAX
 from cold.Wots use wotsOk, wotsPk, msg, K256
 from cold.Fold use sgOf
-from cold.Inv use ok-inj, err-ok, seqs-ok, gstep, nil-ok, pstep2, cite-ok, ev-bin, ev-lit, ev-ixd, ev-ixlen, ev-nacc,
+from cold.Inv use ok-inj, err-ok, fail-ok, seqs-ok, gstep, nil-ok, pstep2, cite-ok, ev-bin, ev-lit, ev-ixd, ev-ixlen, ev-nacc,
   ev-signer, ev-writable, ev-keq, ev-dlen, ev-dat, kref-owner, kref-prog, kref-ixd, ceq-t, cle-t, b2n-nz, wfld-ok, wkey-ok
 from cold.Spend use gcmp, Checks, checks-ok, Spent, SpendOk, spend-ok, setLam
 
@@ -109,7 +109,7 @@ vault-run S e db L r ks h =
           let n2 = (checks-ok S e db L a1.0 a1.1).0.1 in
           inr (sym ty2 ∙ ceq-t _ _ q ∙ z1,
                std.Path.subst (λ d. SpendOk S e db d) (sym rq) (spend-ok S e db L a.0 (ks 0 (omega n2)) (ks 1 (omega n2)) y.1)))
-        (λ y. err-ok _ _ y.1 _)
+        (λ y. fail-ok S e _ _ _ y.1 _)
         (csplit (eqb c2.0 0) (execC S e spendP (db, L)) _ a.0 c2.2))
     (csplit (eqb c.0 0) (execC S e initP (db, L)) _ a.0 c.2)
 
