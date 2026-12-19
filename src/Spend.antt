@@ -91,7 +91,7 @@ checks-ok S e db L t h =
   let i15 = ev-bin e db _ _ _ _ c15.1 c15.3 in
   let y15 : i15.0 ≡ (db (key e.ix 0)).lamports = ev-loc e db _ 7 i15.0 i15.2 ∙ e12 in
   let z15 : i15.1 ≡ rd 8 e.ix.ixd 1 = ev-loc e db _ 6 i15.1 i15.3 ∙ e11 in
-  let w15 : c15.1 ≡ wsub (db (key e.ix 0)).lamports (rd 8 e.ix.ixd 1) = rw (← y15, ← z15) i15.4 in
+  let w15 : c15.1 ≡ wsub (db (key e.ix 0)).lamports (rd 8 e.ix.ixd 1) = i15.4 ∙ ap (λ a. wsub a i15.1) y15 ∙ ap (λ b. wsub (db (key e.ix 0)).lamports b) z15 in
   let r15 : c15.0 ≡ RENT = ev-lit e db _ _ c15.0 c15.2 in
   let f11 : RENT ≤ wsub (db (key e.ix 0)).lamports (rd 8 e.ix.ixd 1) = omega (cle-t _ _ c15.4, w15, r15) in
   let g16 = gstep S e _ _ _ _ _ g15.3 in
@@ -99,7 +99,7 @@ checks-ok S e db L t h =
   let i16 = ev-bin e db _ _ _ _ c16.1 c16.3 in
   let y16 : i16.0 ≡ UMAX = ev-lit e db _ _ i16.0 i16.2 in
   let z16 : i16.1 ≡ (db (key e.ix 1)).lamports = ev-loc e db _ 8 i16.1 i16.3 ∙ e13 in
-  let w16 : c16.1 ≡ wsub UMAX (db (key e.ix 1)).lamports = rw (← y16, ← z16) i16.4 in
+  let w16 : c16.1 ≡ wsub UMAX (db (key e.ix 1)).lamports = i16.4 ∙ ap (λ a. wsub a i16.1) y16 ∙ ap (λ b. wsub UMAX b) z16 in
   let a16 : c16.0 ≡ rd 8 e.ix.ixd 1 = ev-loc e db _ 6 c16.0 c16.2 ∙ e11 in
   let f12 : rd 8 e.ix.ixd 1 ≤ wsub UMAX (db (key e.ix 1)).lamports = omega (cle-t _ _ c16.4, w16, a16) in
   let g17 = gstep S e _ _ _ _ _ g16.3 in
@@ -109,4 +109,8 @@ checks-ok S e db L t h =
   let f13 : eqb (rd 32 e.ix.ixd 9) (fld 32 db (key e.ix 0) 16) ≡ false =
     rw (← (kref-ixd e db _ k17.0 k17.2).1, ← (kref-fld e db 0 16 k17.1 k17.3).1) (b2n-z _ (sym k17.4 ∙ z17)) in
   let fin = nil-ok S e _ t g17.3 in
-  ((f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13), rw (← e9, ← e11, ← e12, ← e13) fin)
+  ((f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13), fin
+     ∙ ap (λ a. (db, setL (setL (setL (setL L 5 a) 6 s11.0) 7 s12.0) 8 s13.0)) e9
+     ∙ ap (λ a. (db, setL (setL (setL (setL L 5 (fld 8 db (key e.ix 0) 8)) 6 a) 7 s12.0) 8 s13.0)) e11
+     ∙ ap (λ a. (db, setL (setL (setL (setL L 5 (fld 8 db (key e.ix 0) 8)) 6 (rd 8 e.ix.ixd 1)) 7 a) 8 s13.0)) e12
+     ∙ ap (λ a. (db, setL (setL (setL (setL L 5 (fld 8 db (key e.ix 0) 8)) 6 (rd 8 e.ix.ixd 1)) 7 (db (key e.ix 0)).lamports) 8 a)) e13)
