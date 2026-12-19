@@ -245,7 +245,7 @@ pub cpc-ok : (S : Sha) (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X 
   → (db : Db) (L : Loc) → Spec C o (cpc p) (Rep X db L) (PostC S X p db L) (FailC S X p db L)
 unfolding cpc
 cpc-ok S X C wx co ho hs (prim p) hc o wf h db L =
-  unfold execC wfC in spec-mono C o (cp p) _ _ _ _ _ _ (λ s z. z) (λ t z. z) (λ t z. inl z) (cp-ok X C wx co ho p o wf h db L)
+  unfold execC wfC in spec-mono C o (svm.sBPF.Compile.cp p) _ _ _ _ _ _ (λ s z. z) (λ t z. z) (λ t z. inl z) (cp-ok X C wx co ho p o wf h db L)
 cpc-ok S X C wx co ho hs (cseq p q) hc o wf h db L =
   let w = wf-seqC p q wf in
   cpc-seq S X C p q o db L (cpc-ok S X C wx co ho hs p (λ e. hc (cpi-seqL p q e)) o w.0 (in-l C o (cpc p) (cpc q) h) db L)

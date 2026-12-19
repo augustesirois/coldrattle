@@ -1,14 +1,14 @@
 -- The whole compiled CProg program refines `runC`: svm-antt's `compile-ok`, restated for CProg.
 -- The proof is svm-antt's (svm.sBPF.Prologue.compile-ok) with `cpc-ok` in place of `cp-ok`.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌
 from native.Nat use zero-add
 from native.List use length
 from std.List use List, [], ◌∷◌, ◌++◌
-from std.Bool use Bool, true, false
+from std.Bool use true, false
 from std.Logic use ◌⊎◌, inl, inr
 from std.Option use some
 from std.Path use refl, ap, ◌≡◌, ◌∙◌
-from svm.Account use Db, Res, ok, err, bind
+from svm.Account use Db, ok, err, bind
 from svm.Serial use image
 from svm.Runtime.Pda use Sha
 from svm.sBPF.Isa use Cfg, St, halted, faulted, setR, U64, Insn, alu64, exit, amov, imm
