@@ -1,0 +1,8 @@
+Coldrattle
+Copyright 2026 Auguste Sirois
+
+This project builds on, and is checked against, the following Apache-2.0 works,
+which it uses unmodified at pinned commits:
+
+- Rattle and AnTT, Copyright 2026 Anthropic PBC (https://github.com/anthropics/rattle)
+- svm-antt, by Anatoly Yakovenko (https://github.com/aeyakovenko/svm-antt)

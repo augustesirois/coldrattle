@@ -1,0 +1,7 @@
+.antt-cache/
+target/
+node_modules/
+*.so
+*.keystore.json
+.env
+*.log
