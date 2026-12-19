@@ -1,0 +1,86 @@
+-- One run of the verifier's `block` does one WOTS chain: it takes the digit d = R mod 256 from the
+-- register R (locals 0..3), walks the chain of the signature's 24 bytes at 41 + 24n from d to the
+-- end (`walk`, cold.Chain), folds the end into A (32..35), shifts R right by one byte, adds 255 − d to
+-- the checksum (9) and steps the chain counters (13, 14). Nothing else it touches is read later.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use le, rd
+from svm.Account use Db, Res, ok, err, bind, ixLen
+from svm.Runtime.Pda use Sha
+from svm.sBPF.Isa use wadd, wsub, wmul, U64
+from svm.sBPF.Prog use Env, Loc, PS, setL, iterL
+from cold.Lang use CProg, execC, vals, set4, hashL, K64, w0, w1, w2, w3
+from cold.Vault use stepC, block, seqs, SH
+from cold.Wots use F, walk, K192, K256, tbase
+from cold.Chain use xOf, vkOf, Wd, Out, chain-loop
+
+-- the register (locals 0..3) and the fold (32..35) as numbers
+abbrev pub regOf : Loc → ℕ
+regOf L = L 0 + K64 * (L 1 + K64 * (L 2 + K64 * L 3))
+abbrev pub aOf : Loc → ℕ
+aOf L = L 32 + K64 * (L 33 + K64 * (L 34 + K64 * L 35))
+
+abbrev pub W4 : Loc → ℕ → Type 0
+W4 L b = (L b < K64) × (L (b + 1) < K64) × (L (b + 2) < K64) × (L (b + 3) < K64)
+
+-- what a block expects and keeps
+abbrev pub Pre : Env → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Loc → Type 0
+Pre e c vk n R s A L = (L 5 ≡ c) × (vkOf L ≡ vk) × (regOf L ≡ R) × W4 L 0 × (L 9 ≡ s)
+  × (L 13 ≡ 256 * n) × (L 14 ≡ 41 + 24 * n) × (aOf L ≡ A) × W4 L 32
+
+-- the fold step of chain n
+abbrev pub foldStep : Sha → ℕ → ℕ → Env → ℕ → ℕ → ℕ → ℕ
+foldStep S vk c e n R A = S.h (le 56 (walk S vk (tbase c n) (R % 256) 255 0 (rd 24 e.ix.ixd (41 + 24 * n)) + K192 * A))
+
+-- ---- running a list of statements one at a time
+pub seq-step : (S : Sha) (e : Env) (p : CProg) (ps : List CProg) (s t : PS) → execC S e p s ≡ ok t
+  → execC S e (seqs (p ∷ ps)) s ≡ execC S e (seqs ps) t
+unfolding seqs execC
+seq-step S e p ps s t h = rw h refl
+
+-- the three signature reads are in bounds
+pub fit8 : (e : Env) (o : ℕ) → ixLen e.ix ≡ 857 → o + 8 ≤ 857 → svm.sBPF.Prog.fits o 8 (ixLen e.ix) ≡ true
+unfolding svm.sBPF.Prog.fits
+fit8 e o h l = rw h (svm.Account.leb-of-le l)
+
+pub rd24 : (d : List ℕ) (o : ℕ) → rd 24 d o ≡ rd 8 d o + K64 * (rd 8 d (o + 8) + K64 * rd 8 d (o + 16))
+rd24 d o = rw (svm.sBPF.Words.rd-split 8 16 d o, svm.sBPF.Words.rd-split 8 8 d (o + 8), let q : o + 8 + 8 ≡ o + 16 = omega in q) refl
+
+-- ==== THE BLOCK ====
+pub block-ok : (S : Sha) (e : Env) (db : Db) (c vk n R s A : ℕ) (L : Loc) → ixLen e.ix ≡ 857 → n < 34
+  → s + 255 < K64 → A < K256 → Pre e c vk n R s A L
+  → (L2 : Loc) × (execC S e block (db, L) ≡ ok (db, L2))
+    × Pre e c vk (suc n) (R / 256) (s + (255 - R % 256)) (foldStep S vk c e n R A) L2
+unfolding execC svm.sBPF.Prog.exec svm.sBPF.Prog.ev svm.sBPF.Prog.binop setL wadd wsub wmul
+block-ok S e db c vk n R s A L eix nl sl al p =
+  let x0 = L 0 % 256 in
+  let L1 = setL L 10 x0 in
+  let L2 = setL L1 9 (wadd (L 9) (wsub 255 x0)) in
+  let L3 = setL L2 0 (wadd (L 0 / 256) (wmul (L 1 % 256) SH)) in
+  let L4 = setL L3 1 (wadd (L 1 / 256) (wmul (L 2 % 256) SH)) in
+  let L5 = setL L4 2 (wadd (L 2 / 256) (wmul (L 3 % 256) SH)) in
+  let L6 = setL L5 3 (L 3 / 256) in
+  let L7 = setL L6 11 (wadd (wmul (L 5) 65536) (L 13)) in
+  let o = L 14 in
+  let L8 = setL L7 25 (rd 8 e.ix.ixd o) in
+  let L9 = setL L8 26 (rd 8 e.ix.ixd (wadd o 8)) in
+  let L10 = setL L9 27 (rd 8 e.ix.ixd (wadd o 16)) in
+  let ol : o + 24 ≤ 857 = rw p.6 omega in
+  let o8 : wadd o 8 ≡ o + 8 = native.Nat.mod-eq_of_lt (omega ol) in
+  let o16 : wadd o 16 ≡ o + 16 = native.Nat.mod-eq_of_lt (omega ol) in
+  let Lz = setL L10 12 0 in
+  let wz : Wd Lz = (omega (svm.Bytes.rd-lt 8 e.ix.ixd o), omega (svm.Bytes.rd-lt 8 e.ix.ixd (wadd o 8)), omega (svm.Bytes.rd-lt 8 e.ix.ixd (wadd o 16))) in
+  let lp = chain-loop S e db 255 0 Lz refl refl wz in
+  let L' = lp.0 in
+  let L11 = setL L' 28 (L' 32) in
+  let L12 = setL L11 29 (L' 33) in
+  let L13 = setL L12 30 (L' 34) in
+  let L14 = setL L13 31 (L' 35) in
+  let h = hashL S L14 25 7 in
+  let L15 = set4 L14 32 h in
+  let L16 = setL L15 13 (wadd (L' 13) 256) in
+  let L17 = setL L16 14 (wadd (L' 14) 24) in
+  ?todo
