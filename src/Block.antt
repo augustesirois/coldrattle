@@ -44,7 +44,7 @@ seq-step S e p ps s t h = rw h refl
 -- the three signature reads are in bounds
 pub fit8 : (e : Env) (o : ℕ) → ixLen e.ix ≡ 857 → o + 8 ≤ 857 → svm.sBPF.Prog.fits o 8 (ixLen e.ix) ≡ true
 unfolding svm.sBPF.Prog.fits
-fit8 e o h l = rw h (svm.Account.leb-of-le l)
+fit8 e o h l = rw h ((native.Bool.leb-eq-true_iff (o + 8) 857).1 l)
 
 pub rd24 : (d : List ℕ) (o : ℕ) → rd 24 d o ≡ rd 8 d o + K64 * (rd 8 d (o + 8) + K64 * rd 8 d (o + 16))
 rd24 d o = rw (svm.sBPF.Words.rd-split 8 16 d o, svm.sBPF.Words.rd-split 8 8 d (o + 8), let q : o + 8 + 8 ≡ o + 16 = omega in q) refl

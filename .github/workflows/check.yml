@@ -50,7 +50,7 @@ jobs:
         run: |
           set -o pipefail
           export ANTT_CACHE_DIR="$RUNNER_TEMP/antt-cache"
-          "$GITHUB_WORKSPACE/rattle-src/antt/target/release/antt" check --no-cache src 2>&1 | tee "$RUNNER_TEMP/check.log"
+          "$GITHUB_WORKSPACE/rattle-src/antt/target/release/antt" check --no-cache --goals src 2>&1 | tee "$RUNNER_TEMP/check.log"
       - name: Upload the check log
         if: always()
         uses: actions/upload-artifact@v4
