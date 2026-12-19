@@ -18,7 +18,7 @@ from std.Path use refl, ◌≡◌
 from svm.sBPF.Prog use Val, Prog, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kw,
   KRef, kKey, kOwner, kProg, kFld, kIxd, Op, oadd, osub, omul, odiv, omod, ceq, cne, clt, cle,
   skip, set, fail, wfld, wkey, wlam
-from cold.Lang use CProg, prim, cseq, cite, cloop, sha, wfC, assignsC, cpc, compileC
+from cold.Lang use CProg, prim, cseq, cite, cloop, sha, wfC, assignsC, hasCpi, cpc, compileC
 from cold.Wots use TAG
 
 -- ---- constants
@@ -204,5 +204,10 @@ vault = seqs
 
 -- it is well formed, so cold.CompileC.compileC-ok applies to it
 pub vault-wf : wfC vault ≡ true
-unfolding vault seqs blocks wfC assignsC cpc svm.sBPF.CorrectP.wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
+unfolding vault seqs blocks wfC assignsC hasCpi cpc svm.sBPF.CorrectP.wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
 vault-wf = refl
+
+-- it makes no CPI, so its certificate needs no CPI hypothesis
+pub vault-nocpi : hasCpi vault ≡ false
+unfolding vault seqs blocks hasCpi
+vault-nocpi = refl

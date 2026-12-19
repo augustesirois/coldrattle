@@ -1,5 +1,6 @@
 pub mod Lang
 pub mod ShaBlock
+pub mod CpiBlock
 pub mod CorrectC
 pub mod CompileC
 pub mod Wots

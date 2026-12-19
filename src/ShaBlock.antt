@@ -6,7 +6,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use leb, ltb, eqb
 from native.List use length
-from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
@@ -20,7 +20,7 @@ from svm.sBPF.Prog use Loc, PS, setL
 from svm.sBPF.Compile use SCRB
 from svm.sBPF.Correct use lt-of, and-l, and-r, leb-t, spec-alu, spec-stf, sext32-small, alu-sub-le
 from svm.sBPF.CorrectP use rep-loc, spec-sys
-from cold.Lang use CProg, sha, vals, set4, hashL, execC, cpc, wfC, shaCode, H_SHA256, K64, w0, w1, w2, w3
+from cold.Lang use CProg, sha, vals, set4, hashL, execC, cpc, wfC, hasCpi, shaCode, H_SHA256, K64, w0, w1, w2, w3
 
 abbrev pub MS : ℕ
 MS = 8589934592
@@ -39,8 +39,33 @@ HostSha S C = (rs : ℕ → ℕ) (m : Mem) (o l r : ℕ)
 abbrev pub PostC : Sha → Ctx → CProg → Db → Loc → St → Type 0
 PostC S X p db L t = (r : PS) × (execC S (envOf X) p (db, L) ≡ ok r) × Rep X r.0 r.1 t
 
+-- the program returned the error code its semantics gives
+abbrev pub FailH : Sha → Ctx → CProg → Db → Loc → St → Type 0
+FailH S X p db L t = (t.stat ≡ svm.sBPF.Isa.halted) × (execC S (envOf X) p (db, L) ≡ err (t.regs 0))
+
+-- a failure: that, or the runtime aborted the transaction inside a CPI (possible only if p makes one)
 abbrev pub FailC : Sha → Ctx → CProg → Db → Loc → St → Type 0
-FailC S X p db L t = (t.stat ≡ svm.sBPF.Isa.halted) × (execC S (envOf X) p (db, L) ≡ err (t.regs 0))
+FailC S X p db L t = FailH S X p db L t ⊎ ((t.stat ≡ svm.sBPF.Isa.faulted) × (hasCpi p ≡ true))
+
+pub smap : {A B C D : Type 0} → (A → C) → (B → D) → A ⊎ B → C ⊎ D
+smap f g (inl a) = inl (f a)
+smap f g (inr b) = inr (g b)
+
+pub or-t-r : (a : Bool) → (a || true) ≡ true
+or-t-r true = refl
+or-t-r false = refl
+
+pub or-t-l : (a b : Bool) → a ≡ true → (a || b) ≡ true
+or-t-l true b h = refl
+or-t-l false b h = absurd cc
+
+pub or-t-r2 : (a b : Bool) → b ≡ true → (a || b) ≡ true
+or-t-r2 a b h = rw h (or-t-r a)
+
+-- a statement without a CPI fails only by returning its error code
+pub failH-of : (S : Sha) (X : Ctx) (p : CProg) (db : Db) (L : Loc) (t : St) → hasCpi p ≡ false → FailC S X p db L t → FailH S X p db L t
+failH-of S X p db L t nc (inl f) = f
+failH-of S X p db L t nc (inr a) = absurd (let e : hasCpi p ≡ true = a.1 in cc)
 
 -- ---- the bytes the slice covers are the locals' words
 pub rd-locals : (X : Ctx) (L : Loc) (stk : List ℕ) → Frm X L stk → (n s : ℕ) → s + n ≤ 192 → rd (8 * n) stk (8 * s) ≡ vals L s n

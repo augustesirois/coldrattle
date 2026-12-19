@@ -25,8 +25,9 @@ from svm.sBPF.Prog use Val, Loc, PS, ev, setL, iterL
 from svm.sBPF.Compile use cv
 from svm.sBPF.Correct use WfX, CfgOk, PostV, FailV, Pre, cv-ok, lt-of, and-l, and-r
 from svm.sBPF.CorrectP use T0, HostOk, cp-ok, pre0, ev-err-bind, ev-ok-bind, rep-loc, lpT, lpCode, lp-head, lp-tail, Out, out-map, iterL-stop, iterL-step, iter-keeps, okPS-inj, or-f-l, or-f-r, setL-other, exec-keeps
-from cold.Lang use CProg, prim, cseq, cite, cloop, sha, set4, hashL, execC, cpc, wfC, assignsC, compileC, runC
-from cold.ShaBlock use HostSha, PostC, FailC, cp-sha
+from cold.Lang use CProg, prim, cseq, cite, cloop, sha, cpi, set4, hashL, execC, cpc, wfC, assignsC, hasCpi, compileC, runC
+from cold.ShaBlock use HostSha, PostC, FailC, FailH, smap, or-t-l, or-t-r2, failH-of, cp-sha
+from cold.CpiBlock use CpiOk, cp-cpi
 
 -- ---- sequencing
 pub cpc-seq : (S : Sha) (X : Ctx) (C : Cfg) (p q : CProg) (o : ℕ) (db : Db) (L : Loc)
@@ -36,11 +37,13 @@ pub cpc-seq : (S : Sha) (X : Ctx) (C : Cfg) (p q : CProg) (o : ℕ) (db : Db) (L
 unfolding cpc
 cpc-seq S X C p q o db L hp hq =
   spec-seq C o (cpc p) (cpc q) _ (PostC S X p db L) _ _
-    (spec-mono C o (cpc p) _ _ _ _ _ _ (λ s r. r) (λ t r. r) (λ t r. (r.0, unfold execC in rw r.1 refl)) hp)
+    (spec-mono C o (cpc p) _ _ _ _ _ _ (λ s r. r) (λ t r. r)
+      (λ t r. smap (λ f. (f.0, unfold execC in rw f.1 refl)) (λ a. (a.0, unfold hasCpi in or-t-l (hasCpi p) (hasCpi q) a.1)) r) hp)
     (spec-mono C (o + length (cpc p)) (cpc q) _ _ _ _ _ _ (λ s z. (z.0, (z.1, z.2))) (λ t z. z) (λ t z. z)
     (spec-exT PS C (o + length (cpc p)) (cpc q) (λ r t. (execC S (envOf X) p (db, L) ≡ ok r) × Rep X r.0 r.1 t) _ _ (λ r.
        spec-mono C _ (cpc q) _ _ _ _ _ _ (λ s z. (z.1, z.0))
-         (λ t z. (z.0.0, unfold execC in rw z.1 z.0.1, z.0.2)) (λ t z. (z.0.0, unfold execC in rw z.1 z.0.1))
+         (λ t z. (z.0.0, unfold execC in rw z.1 z.0.1, z.0.2))
+         (λ t z. smap (λ f. (f.0, unfold execC in rw z.1 f.1)) (λ a. (a.0, unfold hasCpi in or-t-r2 (hasCpi p) (hasCpi q) a.1)) z.0)
          (spec-pure C _ (cpc q) _ _ _ (execC S (envOf X) p (db, L) ≡ ok r) (hq r)))))
 
 -- ---- if-then-else
@@ -58,14 +61,16 @@ cpc-ite S X C v p q o wx co wf h db L hp hq =
     λ b f. unfold execC in ev-ok-bind X db L v _ f.0 f.1 ∙ rw f.2 refl in
   spec-seq C o A B _ (PostV X db L T0 0 v) _ _
     (spec-mono C o A (Pre X db L T0 0) _ _ _ (FailV X db L v) _ (λ s z. pre0 X db L s z) (λ t z. z)
-      (λ t z. (z.0, unfold execC in ev-err-bind X db L v _ (t.regs 0) z.1))
+      (λ t z. inl (z.0, unfold execC in ev-err-bind X db L v _ (t.regs 0) z.1))
       (cv-ok X C v 0 o wx co (and-l wf) (in-l C o A B h) db L T0))
     (spec-ite C (o + length A) svm.sBPF.Isa.jeq 1 (imm 0) (cpc p) (cpc q) _ (λ s. Rep X db L s × F false) (λ s. Rep X db L s × F true)
        (PostC S X (cite v p q) db L) (FailC S X (cite v p q) db L)
        (lt-of (and-l (and-r wf))) (lt-of (and-l (and-r (and-r wf)))) (in-r C o A B h)
-       (spec-mono C _ (cpc p) _ _ _ _ _ _ (λ s z. z) (λ t z. (z.0.0, ex false z.1 ∙ z.0.1, z.0.2)) (λ t z. (z.0.0, ex false z.1 ∙ z.0.1))
+       (spec-mono C _ (cpc p) _ _ _ _ _ _ (λ s z. z) (λ t z. (z.0.0, ex false z.1 ∙ z.0.1, z.0.2))
+          (λ t z. smap (λ f. (f.0, ex false z.1 ∙ f.1)) (λ a. (a.0, unfold hasCpi in or-t-l (hasCpi p) (hasCpi q) a.1)) z.0)
           (spec-pure C _ (cpc p) _ _ _ (F false) (spec-eq C _ _ (cpc p) _ _ _ hp omega)))
-       (spec-mono C _ (cpc q) _ _ _ _ _ _ (λ s z. z) (λ t z. (z.0.0, ex true z.1 ∙ z.0.1, z.0.2)) (λ t z. (z.0.0, ex true z.1 ∙ z.0.1))
+       (spec-mono C _ (cpc q) _ _ _ _ _ _ (λ s z. z) (λ t z. (z.0.0, ex true z.1 ∙ z.0.1, z.0.2))
+          (λ t z. smap (λ f. (f.0, ex true z.1 ∙ f.1)) (λ a. (a.0, unfold hasCpi in or-t-r2 (hasCpi p) (hasCpi q) a.1)) z.0)
           (spec-pure C _ (cpc q) _ _ _ (F true) (spec-eq C _ _ (cpc q) _ _ _ hq omega)))
        (λ t pc z. z) (λ t z. z.2.0)
        (λ s e z.
@@ -80,7 +85,7 @@ unfolding setL
 set4-other L d h k e = grind
 
 pub execC-keeps : (S : Sha) (e : svm.sBPF.Prog.Env) (p : CProg) (k : ℕ) → assignsC p k ≡ false → (a b : PS) → execC S e p a ≡ ok b → b.1 k ≡ a.1 k
-unfolding execC assignsC
+unfolding execC assignsC svm.sBPF.CorrectP.assigns
 execC-keeps S e (prim p) k h a b x = exec-keeps e p k h a b x
 execC-keeps S e (cseq p q) k h a b x =
   let t = svm.Account.bind-ok (execC S e p a) (λ t. execC S e q t) b x in
@@ -99,10 +104,11 @@ execC-keeps S e (cloop n j body) k h a b x =
   ∙ setL-other a.1 j 0 k (or-f-l h)
 execC-keeps S e (sha d s n) k h a b x =
   ap (λ z. z.1 k) (sym (okPS-inj _ _ x)) ∙ set4-other a.1 d _ k h
+execC-keeps S e (cpi pid ms ds sd) k h a b x = exec-keeps e (svm.sBPF.Prog.invoke pid ms ds sd) k refl a b x
 
 pub loop-runC : (S : Sha) (X : Ctx) (C : Cfg) (n k : ℕ) (body : CProg) (o : ℕ) → k < 192 → n < 2147483648 → length (cpc body) + 6 < 32768
   → assignsC body k ≡ false → In C o (lpCode n k (cpc body))
-  → ((db : Db) (L : Loc) → Spec C (o + 3) (cpc body) (Rep X db L) (PostC S X body db L) (FailC S X body db L))
+  → ((db : Db) (L : Loc) → Spec C (o + 3) (cpc body) (Rep X db L) (PostC S X body db L) (FailH S X body db L))
   → (f : ℕ) (db : Db) (L : Loc) (s : St) → s.pc ≡ o + 1 → Rep X db L s → n ≤ L k + f
   → Out C s (o + 7 + length (cpc body))
       (λ t. (r : PS) × (iterL (λ u. execC S (envOf X) body u) n k f (db, L) ≡ ok r) × Rep X r.0 r.1 t)
@@ -142,7 +148,7 @@ loop-runC S X C n k body o kl nl bl ak h hb (suc f) db L s e r lb =
       let bs = hb db L t pc rp in
       go2 bs.0 (svm.sBPF.Hoare.reach-trans C s t bs.0 rt bs.1) bs.2 hT
       where
-        go2 : (u : St) → svm.sBPF.Hoare.Reach C s u → (((u.pc ≡ o + 3 + length (cpc body)) × PostC S X body db L u) ⊎ FailC S X body db L u)
+        go2 : (u : St) → svm.sBPF.Hoare.Reach C s u → (((u.pc ≡ o + 3 + length (cpc body)) × PostC S X body db L u) ⊎ FailH S X body db L u)
           → In C (o + 3 + length (cpc body)) (lpT k (length (cpc body)))
           → Out C s (o + 7 + length (cpc body))
               (λ t. (r : PS) × (iterL Bd n k (suc f) (db, L) ≡ ok r) × Rep X r.0 r.1 t)
@@ -176,7 +182,7 @@ unfolding execC
 exec-loopC S X db L n k body = refl
 
 pub wf-loopC : (n k : ℕ) (b : CProg) → wfC (cloop n k b) ≡ true
-  → (n < 2147483648) × (k < 192) × (assignsC b k ≡ false) × (length (cpc b) + 6 < 32768) × (wfC b ≡ true)
+  → (n < 2147483648) × (k < 192) × (assignsC b k ≡ false) × (length (cpc b) + 6 < 32768) × (wfC b ≡ true) × (hasCpi b ≡ false)
 unfolding wfC
 wf-loopC n k b h = grind_qf (h, lt-of {a = n} {b = 2147483648}, lt-of {a = k} {b = 192}, lt-of {a = length (cpc b) + 6} {b = 32768})
 
@@ -195,10 +201,12 @@ cpc-loop S X C n k body o wf h hb db L =
        let ex = svm.sBPF.Sim.stimm-frame X C db L s (8 * k) (omega ws.1) r in
        (r.0, rw ex (ap suc e ∙ omega), rw ex (rep-loc X db L s (suc s.pc) k 0 ws.1 omega r))))
     (λ s e r.
-       let lr = loop-runC S X C n k body o ws.1 ws.0 ws.3 ws.2 h hb n db L0 s e r
+       let hb2 : (db2 : Db) (L2 : Loc) → Spec C (o + 3) (cpc body) (Rep X db2 L2) (PostC S X body db2 L2) (FailH S X body db2 L2) =
+         λ db2 L2. spec-mono C (o + 3) (cpc body) _ _ _ _ _ _ (λ s2 z. z) (λ t2 z. z) (λ t2 z. failH-of S X body db2 L2 t2 ws.5 z) (hb db2 L2) in
+       let lr = loop-runC S X C n k body o ws.1 ws.0 ws.3 ws.2 h hb2 n db L0 s e r
                   (rw (svm.sBPF.Sim.setL-at L k 0 k, svm.Account.eqb-refl k) omega) in
        out-map C s _ _ _ _ _ _ (rw (length-append B (lpT k nb)) omega)
-         (λ t z. (z.0, exec-loopC S X db L n k body ∙ z.1, z.2)) (λ t z. (z.0, exec-loopC S X db L n k body ∙ z.1)) lr)
+         (λ t z. (z.0, exec-loopC S X db L n k body ∙ z.1, z.2)) (λ t z. inl (z.0, exec-loopC S X db L n k body ∙ z.1)) lr)
 
 pub wf-seqC : (p q : CProg) → wfC (cseq p q) ≡ true → (wfC p ≡ true) × (wfC q ≡ true)
 unfolding wfC
@@ -209,16 +217,40 @@ unfolding wfC
 wf-iteC v p q h = grind_qf h
 
 -- ==== EVERY WELL-FORMED CProg STATEMENT'S BLOCK REFINES ITS SEMANTICS ====
+-- what the premise "a CPI is fine" needs of the program's parts
+pub cpi-seqL : (p q : CProg) → hasCpi p ≡ true → hasCpi (cseq p q) ≡ true
+unfolding hasCpi
+cpi-seqL p q h = or-t-l (hasCpi p) (hasCpi q) h
+
+pub cpi-seqR : (p q : CProg) → hasCpi q ≡ true → hasCpi (cseq p q) ≡ true
+unfolding hasCpi
+cpi-seqR p q h = or-t-r2 (hasCpi p) (hasCpi q) h
+
+pub cpi-iteL : (v : Val) (p q : CProg) → hasCpi p ≡ true → hasCpi (cite v p q) ≡ true
+unfolding hasCpi
+cpi-iteL v p q h = or-t-l (hasCpi p) (hasCpi q) h
+
+pub cpi-iteR : (v : Val) (p q : CProg) → hasCpi q ≡ true → hasCpi (cite v p q) ≡ true
+unfolding hasCpi
+cpi-iteR v p q h = or-t-r2 (hasCpi p) (hasCpi q) h
+
+pub cpi-loop : (n k : ℕ) (b : CProg) → hasCpi b ≡ true → hasCpi (cloop n k b) ≡ true
+unfolding hasCpi
+cpi-loop n k b h = h
+
+-- ==== EVERY WELL-FORMED CProg STATEMENT'S BLOCK REFINES ITS SEMANTICS ====
+-- (`hc`: the CPI hypotheses are needed only by a program that makes a CPI)
 pub cpc-ok : (S : Sha) (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → HostSha S C
-  → (p : CProg) (o : ℕ) → wfC p ≡ true → In C o (cpc p)
+  → (p : CProg) → (hasCpi p ≡ true → CpiOk X C) → (o : ℕ) → wfC p ≡ true → In C o (cpc p)
   → (db : Db) (L : Loc) → Spec C o (cpc p) (Rep X db L) (PostC S X p db L) (FailC S X p db L)
 unfolding cpc
-cpc-ok S X C wx co ho hs (prim p) o wf h db L = unfold execC wfC in cp-ok X C wx co ho p o wf h db L
-cpc-ok S X C wx co ho hs (cseq p q) o wf h db L =
+cpc-ok S X C wx co ho hs (prim p) hc o wf h db L =
+  unfold execC wfC in spec-mono C o (cp p) _ _ _ _ _ _ (λ s z. z) (λ t z. z) (λ t z. inl z) (cp-ok X C wx co ho p o wf h db L)
+cpc-ok S X C wx co ho hs (cseq p q) hc o wf h db L =
   let w = wf-seqC p q wf in
-  cpc-seq S X C p q o db L (cpc-ok S X C wx co ho hs p o w.0 (in-l C o (cpc p) (cpc q) h) db L)
-    (λ r. cpc-ok S X C wx co ho hs q (o + length (cpc p)) w.1 (in-r C o (cpc p) (cpc q) h) r.0 r.1)
-cpc-ok S X C wx co ho hs (cite v p q) o wf h db L =
+  cpc-seq S X C p q o db L (cpc-ok S X C wx co ho hs p (λ e. hc (cpi-seqL p q e)) o w.0 (in-l C o (cpc p) (cpc q) h) db L)
+    (λ r. cpc-ok S X C wx co ho hs q (λ e. hc (cpi-seqR p q e)) (o + length (cpc p)) w.1 (in-r C o (cpc p) (cpc q) h) r.0 r.1)
+cpc-ok S X C wx co ho hs (cite v p q) hc o wf h db L =
   let w = wf-iteC v p q wf in
   let A : List Insn = cv v 0 in
   let J : List Insn = [ jmp svm.sBPF.Isa.jeq 1 (imm 0) (suc (length (cpc p))) ] in
@@ -226,13 +258,15 @@ cpc-ok S X C wx co ho hs (cite v p q) o wf h db L =
   let hJ : In C (o + length A) (J ++ rest) = in-r C o A (J ++ rest) h in
   let hR : In C (o + length A + 1) rest = in-r C (o + length A) J rest hJ in
   cpc-ite S X C v p q o wx co wf h db L
-    (cpc-ok S X C wx co ho hs p (o + length A + 1) w.0 (in-l C (o + length A + 1) (cpc p) _ hR) db L)
-    (cpc-ok S X C wx co ho hs q (o + length A + 1 + length (cpc p) + 1) w.1
+    (cpc-ok S X C wx co ho hs p (λ e. hc (cpi-iteL v p q e)) (o + length A + 1) w.0 (in-l C (o + length A + 1) (cpc p) _ hR) db L)
+    (cpc-ok S X C wx co ho hs q (λ e. hc (cpi-iteR v p q e)) (o + length A + 1 + length (cpc p) + 1) w.1
        (in-r C (o + length A + 1 + length (cpc p)) [ ja (length (cpc q)) ] (cpc q) (in-r C (o + length A + 1) (cpc p) _ hR)) db L)
-cpc-ok S X C wx co ho hs (cloop n k b) o wf h db L =
+cpc-ok S X C wx co ho hs (cloop n k b) hc o wf h db L =
   let ws = wf-loopC n k b wf in
   let H3 : List Insn = [ st 8 10 (61440 + 8 * k) 0, ldx 8 1 10 (61440 + 8 * k), jmp svm.sBPF.Isa.jge 1 (imm n) (length (cpc b) + 4) ] in
   cpc-loop S X C n k b o wf h
-    (λ db' L'. cpc-ok S X C wx co ho hs b (o + 3) ws.4 (in-eq C _ (o + 3) (cpc b) (in-l C (o + length H3) (cpc b) (lpT k (length (cpc b))) (in-r C o H3 _ h)) omega) db' L')
+    (λ db' L'. cpc-ok S X C wx co ho hs b (λ e. hc (cpi-loop n k b e)) (o + 3) ws.4
+       (in-eq C _ (o + 3) (cpc b) (in-l C (o + length H3) (cpc b) (lpT k (length (cpc b))) (in-r C o H3 _ h)) omega) db' L')
     db L
-cpc-ok S X C wx co ho hs (sha d s n) o wf h db L = cp-sha S X C d s n o hs wf h db L
+cpc-ok S X C wx co ho hs (sha d s n) hc o wf h db L = cp-sha S X C d s n o hs wf h db L
+cpc-ok S X C wx co ho hs (cpi pid ms ds sd) hc o wf h db L = cp-cpi S X C pid ms ds sd o wx co (hc (unfold hasCpi in refl)) wf h db L

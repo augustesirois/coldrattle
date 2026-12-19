@@ -16,7 +16,7 @@ from svm.sBPF.Isa use Cfg, St, halted, U64
 from cold.Lang use compileC, runC
 from cold.ShaBlock use HostSha
 from cold.CompileC use compileC-ok
-from cold.Vault use vault, vault-wf
+from cold.Vault use vault, vault-wf, vault-nocpi
 from cold.Rules use Outcome, vault-ok, either
 
 pub coldrattle : (S : Sha) (X : svm.sBPF.Sim.Ctx) (C : Cfg) → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
@@ -26,6 +26,6 @@ pub coldrattle : (S : Sha) (X : svm.sBPF.Sim.Ctx) (C : Cfg) → svm.sBPF.Correct
           × Outcome S (svm.sBPF.Sim.envOf X) X.db0 db')
        ⊎ (runC S (svm.sBPF.Sim.envOf X) vault X.db0 ≡ err (t.regs 0)))
 coldrattle S X C wx lam co ho hs ec =
-  let r = compileC-ok S X C vault wx lam co ho hs vault-wf ec in
+  let r = compileC-ok S X C vault wx lam co ho hs vault-nocpi vault-wf ec in
   (r.0, r.1, r.2,
    either (λ x. inl (x.0, x.1, x.2, x.3, vault-ok S (svm.sBPF.Sim.envOf X) X.db0 x.0 wx.2 x.1)) (λ x. inr x) r.3)

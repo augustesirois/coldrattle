@@ -1,0 +1,128 @@
+-- The `cpi` statement's compiled block is correct (`cp-cpi`), given what the host's
+-- `sol_invoke_signed_c` does (`HostCpi`) and that the callee keeps the account shapes (`CalleeKeeps`).
+--
+-- The block is svm-antt's `cpInvoke`: the code before the syscall (`cpPre`) writes the SolInstruction,
+-- the metas, the account infos, the data and the seeds into the frame; svm-antt proves it
+-- (`svm.sBPF.CpiEnc.cpPre-ok`), and proves that the memory it leaves decodes, with Agave's C ABI as
+-- antt-rt models it (`svm.Runtime.CpiDecode.decodeC`), to exactly the Prog invoke's request
+-- (`svm.sBPF.CpiDec.dec-ok`). svm-antt uses them on its own runtime host (svm.sBPF.CorrectI); here
+-- they are used on any host meeting `HostCpi`, alongside Coldrattle's `HostSha`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Ix, key, Res, ok, err, bind
+from svm.Serial use image
+from svm.Runtime.Pda use Sha
+from svm.sBPF.Isa use Cfg, St, Mem, setR, Insn, syscall, STACK_SIZE, u0, sysOk, sysErr, faulted
+from svm.sBPF.Hoare use Spec, In, spec-seq, spec-mono, in-l, in-r
+from svm.sBPF.Sim use Ctx, envOf, Rep, Same, rep-reg
+from svm.sBPF.Prog use Loc, PS, DField, Seed
+from svm.sBPF.Correct use WfX, CfgOk, lt-of, leb-t, and-l, and-r
+from svm.sBPF.CpiEnc use WfInv, PostPre, cpPre-ok, wfMs, wfDs, wfSd
+from svm.sBPF.Host use H_INVOKE
+from cold.Lang use CProg, cpi, execC, cpc, wfC, hasCpi
+from cold.ShaBlock use PostC, FailC
+
+-- TRUSTED (like HostSha): the host's sol_invoke_signed_c, on a VM whose input region holds the
+-- accounts db, either aborts the transaction (sysErr), or decodes its request with Agave's C ABI
+-- (antt-rt's decodeC, reading memory with the configuration's permissions), runs it with Agave's CPI
+-- account rules (svm.Cpi.invoke: only passed accounts change, writable ones only, the caller's own
+-- accounts keep data, owner and lamports), writes the resulting accounts back into the input region,
+-- returns 0 and changes nothing else. PDA signing is not modelled (as in svm-antt): the decoded metas'
+-- signer flags are the callee's signers; Agave grants a PDA's flag only for the CPI's own seeds, and
+-- aborts otherwise.
+abbrev pub HostCpi : Ctx → Cfg → Type 0
+HostCpi X C = (rs : ℕ → ℕ) (m : Mem) (db : Db) → m.input ≡ image X.ix db → Same X.db0 db
+  → ((ec : ℕ) × (C.host H_INVOKE rs m u0 ≡ sysErr ec))
+    ⊎ ((q : svm.Runtime.CpiDecode.CReq)
+       × (svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem C.ro (C.inOk u0)) m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5) ≡ ok q)
+       × (d : Db)
+       × (svm.Cpi.invoke X.callee X.ix.prog (svm.Runtime.CpiStep.cixOf X.ix q.prog q.metas q.dat) db ≡ ok d)
+       × (C.host H_INVOKE rs m u0 ≡ sysOk 0 (record m { input = image X.ix d }) u0))
+
+-- the callee keeps every account's length, owner and executable flag, and lamports below 2^64
+-- (a property of the callee: cold.TokCert proves it for the Token model)
+abbrev pub CalleeKeeps : Ctx → Type 0
+CalleeKeeps X = (cix : Ix) (db d : Db) → svm.Cpi.invoke X.callee X.ix.prog cix db ≡ ok d → Same X.db0 db → Same X.db0 d
+
+abbrev pub CpiOk : Ctx → Cfg → Type 0
+CpiOk X C = HostCpi X C × CalleeKeeps X
+
+-- wfC of a cpi is svm-antt's WfInv
+pub wf-cpi : (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List DField) (sd : List Seed) → wfC (cpi pid ms ds sd) ≡ true → WfInv pid ms ds sd
+unfolding wfC
+wf-cpi pid ms ds sd h =
+  let h1 = and-r {a = ltb pid 64} h in
+  let h2 = and-r {a = wfMs ms} h1 in
+  let h3 = and-r {a = leb (length ms) 8} h2 in
+  let h4 = and-r {a = wfDs ds} h3 in
+  let h5 = and-r {a = leb (svm.sBPF.Compile.dataLen ds) 64} h4 in
+  (lt-of (and-l h), and-l h1, leb-t (and-l h2), and-l h3, leb-t (and-l h4), and-l h5, leb-t (and-r {a = wfSd sd} h5))
+
+-- a refused syscall faults the VM
+pub exec-sys-err : (C : Cfg) (s : St) (h ec : ℕ) → C.host h s.regs s.mem u0 ≡ sysErr ec
+  → svm.sBPF.Isa.exec C s (syscall h) ≡ record s { stat = faulted; ecode = ec }
+unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.sysRet
+exec-sys-err C s h ec he = rw he refl
+
+-- ---- the syscall, from the state cpPre leaves
+pub sys-cpi : (S : Sha) (X : Ctx) (C : Cfg) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List DField) (sd : List Seed) (o : ℕ)
+  (db : Db) (L : Loc) (st0 : List ℕ) → WfX X → WfInv pid ms ds sd → CpiOk X C → length st0 ≡ STACK_SIZE
+  → In C o [ syscall H_INVOKE ]
+  → Spec C o [ syscall H_INVOKE ] (PostPre X db L pid ms ds sd st0) (PostC S X (cpi pid ms ds sd) db L) (FailC S X (cpi pid ms ds sd) db L)
+unfolding execC svm.sBPF.Prog.exec svm.sBPF.Isa.fetch hasCpi
+sys-cpi S X C pid ms ds sd o db L st0 wx wi hc l0 h s e pp =
+  go (hc.0 s.regs s.mem db pp.0.3 pp.0.5)
+  where
+    fs : svm.sBPF.Isa.fetch C.code s.pc ≡ some (syscall H_INVOKE)
+    fs = svm.sBPF.Hoare.in-at C o [ syscall H_INVOKE ] 0 s h (e ∙ omega) omega
+    go : (((ec : ℕ) × (C.host H_INVOKE s.regs s.mem u0 ≡ sysErr ec))
+          ⊎ ((q : svm.Runtime.CpiDecode.CReq)
+             × (svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem C.ro (C.inOk u0)) s.mem (s.regs 1) (s.regs 2) (s.regs 3) (s.regs 4) (s.regs 5) ≡ ok q)
+             × (d : Db)
+             × (svm.Cpi.invoke X.callee X.ix.prog (svm.Runtime.CpiStep.cixOf X.ix q.prog q.metas q.dat) db ≡ ok d)
+             × (C.host H_INVOKE s.regs s.mem u0 ≡ sysOk 0 (record s.mem { input = image X.ix d }) u0)))
+      → (t : St) × svm.sBPF.Hoare.Reach C s t
+        × (((t.pc ≡ o + length [ syscall H_INVOKE ]) × PostC S X (cpi pid ms ds sd) db L t) ⊎ FailC S X (cpi pid ms ds sd) db L t)
+    go (inl a) =
+      let ex = exec-sys-err C s H_INVOKE a.0 a.1 in
+      (record s { stat = faulted; ecode = a.0 }, (1, unfold svm.sBPF.Isa.run in svm.sBPF.Hoare.step-exec C s (syscall H_INVOKE) pp.0.0 fs ∙ ex),
+       inr (inr (refl, refl)))
+    go (inr b) =
+      let rp = pp.0 in let ck = pp.1 in let rg = pp.3 in
+      let dc = svm.sBPF.CpiDec.dec-ok X db L s.mem s.regs C.ro (C.inOk u0) pid ms ds sd st0 b.0 wx wi rp.5 rp.3 rp.4.0 l0 ck pp.2 rg.0 rg.1 rg.2 b.1 in
+      let bs = svm.sBPF.CpiEnc.datB X db L ds in
+      let ref : svm.Cpi.invoke X.callee X.ix.prog (svm.Runtime.CpiStep.cixOf X.ix (key X.ix pid) (svm.sBPF.CpiDec.expMetas X.ix ms) bs) db ≡ ok b.2 =
+        rw (← dc.0, ← dc.1, ← dc.2) b.3 in
+      let exq : execC S (envOf X) (cpi pid ms ds sd) (db, L) ≡ ok (b.2, L) =
+        rw (ck.0, ck.1, ck.2, ck.3, svm.sBPF.CpiRun.cix-eq X.ix (key X.ix pid) ms bs wi.1, ref) refl in
+      let t = record s { pc = suc s.pc; regs = setR s.regs 0 0; mem = record s.mem { input = image X.ix b.2 } } in
+      let ex : svm.sBPF.Isa.exec C s (syscall H_INVOKE) ≡ t = svm.sBPF.Hoare.exec-sys C s H_INVOKE 0 (record s.mem { input = image X.ix b.2 }) b.4 in
+      let r0 = rep-reg X db L s (suc s.pc) 0 0 (λ z. absurd omega) rp in
+      let rt : Rep X b.2 L t = (r0.0, r0.1, r0.2, refl, r0.4, hc.1 _ db b.2 ref rp.5, r0.6) in
+      (t, (1, unfold svm.sBPF.Isa.run in svm.sBPF.Hoare.step-exec C s (syscall H_INVOKE) rp.0 fs ∙ ex),
+       inl (ap suc e ∙ omega, ((b.2, L), exq, rt)))
+
+-- ==== THE CPI BLOCK ====
+-- run from a state representing (db, L), the compiled CPI either reaches its end in a state
+-- representing the accounts after svm.Cpi.invoke (locals unchanged), or fails with the code the
+-- Prog semantics gives (a bad account index, a bad data read), or the transaction is aborted
+pub cp-cpi : (S : Sha) (X : Ctx) (C : Cfg) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List DField) (sd : List Seed) (o : ℕ)
+  → WfX X → CfgOk X C → CpiOk X C → wfC (cpi pid ms ds sd) ≡ true → In C o (cpc (cpi pid ms ds sd))
+  → (db : Db) (L : Loc) → Spec C o (cpc (cpi pid ms ds sd)) (Rep X db L) (PostC S X (cpi pid ms ds sd) db L) (FailC S X (cpi pid ms ds sd) db L)
+unfolding cpc svm.sBPF.Compile.cpInvoke execC
+cp-cpi S X C pid ms ds sd o wx co hc wf h db L s e r =
+  let wi = wf-cpi pid ms ds sd wf in
+  let A : List Insn = svm.sBPF.Compile.cpPre pid ms ds sd in
+  let B : List Insn = [ syscall H_INVOKE ] in
+  let st0 = s.mem.stack in
+  spec-seq C o A B (λ u. Rep X db L u × (u.mem.stack ≡ st0)) (PostPre X db L pid ms ds sd st0)
+    (PostC S X (cpi pid ms ds sd) db L) (FailC S X (cpi pid ms ds sd) db L)
+    (spec-mono C o A _ _ _ _ _ _ (λ u z. z) (λ u z. z) (λ u z. inl z) (cpPre-ok X C db L pid ms ds sd o st0 wx co wi (in-l C o A B h)))
+    (sys-cpi S X C pid ms ds sd (o + length A) db L st0 wx wi hc r.4.0 (in-r C o A B h))
+    s e (r, refl)

@@ -19,8 +19,9 @@ from svm.Bytes use le
 from svm.Account use Res, ok, err, bind
 from svm.Runtime.Pda use Sha
 from svm.sBPF.Isa use Insn, alu64, amov, asub, reg, imm, stx, st, ldx, jmp, ja, jeq, jge, syscall
-from svm.sBPF.Prog use Val, Prog, Env, Loc, PS, ev, exec, setL, iterL
-from svm.sBPF.Compile use cp, cv, SCRB
+from svm.sBPF.Prog use Val, Prog, Env, Loc, PS, ev, exec, setL, iterL, DField, Seed, invoke
+from svm.sBPF.Compile use cp, cv, SCRB, cpInvoke, dataLen
+from svm.sBPF.CpiEnc use wfMs, wfDs, wfSd
 from svm.sBPF.CorrectP use wfP, assigns, lpT
 from svm.sBPF.Correct use wfV
 
@@ -38,6 +39,9 @@ pub data CProg : Type 0 where
   cite : Val → CProg → CProg → CProg       -- v ≠ 0 ? p : q
   cloop : ℕ → ℕ → CProg → CProg            -- cloop n k body: k := 0; while k < n { body; k := k + 1 }
   sha : ℕ → ℕ → ℕ → CProg                  -- sha d s n: locals d..d+3 := SHA-256 of locals s..s+n-1
+  -- cpi pid metas data seeds: svm-antt's Prog `invoke` (a CPI through sol_invoke_signed_c), compiled
+  -- by svm-antt's own `cpInvoke`; proved in cold.CpiBlock (not by svm-antt's cp-ok, which leaves it out)
+  cpi : ℕ → List (ℕ × ℕ × ℕ) → List DField → List Seed → CProg
 
 -- the number whose 8n little-endian bytes are locals s .. s+n-1 (local s first)
 unfoldable pub vals : Loc → ℕ → ℕ → ℕ
@@ -68,6 +72,7 @@ execC S e (cseq p q) s = bind (execC S e p s) (λ t. execC S e q t)
 execC S e (cite v p q) s = bind (ev e s.0 s.1 v) (λ x. cond (eqb x 0) (execC S e q s) (execC S e p s))
 execC S e (cloop n k b) s = iterL (λ t. execC S e b t) n k n (s.0, setL s.1 k 0)
 execC S e (sha d src n) s = ok (s.0, set4 s.1 d (hashL S s.1 src n))
+execC S e (cpi pid ms ds sd) s = exec e (invoke pid ms ds sd) s
 
 -- the result on (ix, db): locals start at 0
 unfoldable pub runC : Sha → Env → CProg → svm.Account.Db → Res svm.Account.Db
@@ -92,6 +97,7 @@ cpc (cite v p q) = cv v 0 ++ (jmp jeq 1 (imm 0) (suc (length (cpc p))) ∷ (cpc 
 cpc (cloop n k b) = [ st 8 10 (61440 + 8 * k) 0, ldx 8 1 10 (61440 + 8 * k), jmp jge 1 (imm n) (length (cpc b) + 4) ]
   ++ (cpc b ++ lpT k (length (cpc b)))
 cpc (sha d s n) = shaCode d s n
+cpc (cpi pid ms ds sd) = cpInvoke pid ms ds sd
 
 -- the whole program: svm-antt's prologue (the account walk), the body, `return 0`
 unfoldable pub compileC : CProg → List Insn
@@ -104,10 +110,22 @@ assignsC (cseq p q) k = assignsC p k || assignsC q k
 assignsC (cite v p q) k = assignsC p k || assignsC q k
 assignsC (cloop n j b) k = eqb j k || assignsC b k
 assignsC (sha d s n) k = leb d k && ltb k (d + 4)
+assignsC (cpi pid ms ds sd) k = false
 
+-- does the program make a CPI? (only such a program can end with the transaction aborted)
+unfoldable pub hasCpi : CProg → Bool
+hasCpi (prim p) = false
+hasCpi (cseq p q) = hasCpi p || hasCpi q
+hasCpi (cite v p q) = hasCpi p || hasCpi q
+hasCpi (cloop n k b) = hasCpi b
+hasCpi (sha d s n) = false
+hasCpi (cpi pid ms ds sd) = true
+
+-- (a loop body makes no CPI)
 unfoldable pub wfC : CProg → Bool
 wfC (prim p) = wfP p
 wfC (cseq p q) = wfC p && wfC q
 wfC (cite v p q) = wfV v 0 && (ltb (suc (length (cpc p))) 32768 && (ltb (length (cpc q)) 32768 && (wfC p && wfC q)))
-wfC (cloop n k b) = ltb n 2147483648 && (ltb k 192 && (not (assignsC b k) && (ltb (length (cpc b) + 6) 32768 && wfC b)))
+wfC (cloop n k b) = ltb n 2147483648 && (ltb k 192 && (not (assignsC b k) && (ltb (length (cpc b) + 6) 32768 && (wfC b && not (hasCpi b)))))
 wfC (sha d s n) = ltb (d + 4) 193 && leb (s + n) 192
+wfC (cpi pid ms ds sd) = ltb pid 64 && (wfMs ms && (leb (length ms) 8 && (wfDs ds && (leb (dataLen ds) 64 && (wfSd sd && leb (length sd) 8)))))
