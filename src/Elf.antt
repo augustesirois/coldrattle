@@ -1,0 +1,11 @@
+-- The deployable file: svm-antt's ELF writer (`svm.sBPF.Elf.elf`, a strict sBPF v3 shared object)
+-- applied to the compiled vault. `tools/emit` evaluates `coldElf` with `antt nf` and writes the bytes.
+from Prim.Native.Nat use ℕ
+from std.List use List
+from svm.sBPF.Elf use elf
+from cold.Lang use compileC
+from cold.Vault use vault
+
+pub coldElf : List ℕ
+unfolding compileC cold.Lang.cpc cold.Lang.shaCode vault cold.Vault.seqs cold.Vault.blocks svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc elf svm.sBPF.Elf.text svm.sBPF.Elf.enc
+coldElf = elf (compileC vault)

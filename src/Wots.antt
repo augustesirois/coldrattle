@@ -1,0 +1,90 @@
+-- The signature scheme, as plain math over numbers: Winternitz one-time signatures (WOTS) with
+-- w = 256, 24-byte chain values and SHA-256. Nothing here mentions sBPF or the program; the
+-- program is proved to compute exactly these functions (cold.VerifyOk).
+--
+-- Parameters
+--   * the hash is SHA-256, an abstract `S : svm.Runtime.Pda.Sha` (`S.h` of a byte list, < 2^256);
+--   * a chain value is 24 bytes (192 bits); the chain step is
+--       F(vk, tw, x) = SHA-256(vk ‖ tw ‖ x) mod 2^192        (32 + 8 + 24 = 64 bytes hashed)
+--     where vk is the vault's address (32 bytes) and tw an 8-byte tweak naming the step
+--     (counter · 2^16 + 256 · chain + step, mod 2^64), so every hash in every signature of every
+--     vault is a different function, as in SPHINCS+ tweakable hashes;
+--   * the message is a 32-byte digest M; its 32 bytes are 32 base-256 digits, followed by two
+--     digits of the checksum Σ (255 − digit), little-endian: 34 chains;
+--   * the public key is the fold A_0 = 0, A_{i+1} = SHA-256(y_i ‖ A_i) (24 + 32 bytes) of the 34
+--     chain ends y_i; the vault stores A_34 (32 bytes), its "commitment".
+-- A signature is 34 chain values; it is valid when walking chain i from digit_i up to 255 and
+-- folding the ends gives the commitment.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond
+from svm.Bytes use le
+from svm.Runtime.Pda use Sha
+from svm.sBPF.Isa use wadd, wmul
+
+abbrev pub K64 : ℕ
+K64 = 18446744073709551616
+abbrev pub K192 : ℕ
+K192 = 6277101735386680763835789423207666416102355444464034512896
+abbrev pub K256 : ℕ
+K256 = 115792089237316195423570985008687907853269984665640564039457584007913129639936
+
+-- number of chains, chain length, message digits
+abbrev pub NCH : ℕ
+NCH = 34
+abbrev pub W : ℕ
+W = 255
+
+-- the chain step: SHA-256(vk ‖ tw ‖ x) mod 2^192 (vk < 2^256, tw < 2^64, x < 2^192: 64 bytes)
+abbrev pub F : Sha → ℕ → ℕ → ℕ → ℕ
+F S vk tw x = S.h (le 64 (vk + K256 * (tw + K64 * x))) % K192
+
+-- the tweak base of chain i at counter c
+abbrev pub tbase : ℕ → ℕ → ℕ
+tbase c i = wadd (wmul c 65536) (256 * i)
+
+-- walking a chain: steps j = j0, j0 + 1, ... (f of them); step j is applied when a ≤ j
+-- (the chain of digit a is walked from position a to the end)
+unfoldable pub walk : Sha → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+walk S vk tb a zero j x = x
+walk S vk tb a (suc f) j x = walk S vk tb a f (suc j) (cond (leb a j) (F S vk (wadd tb j) x) x)
+
+-- byte i of a number, little-endian
+abbrev pub byte : ℕ → ℕ → ℕ
+byte i m = m / 256 ^ i % 256
+
+-- the checksum of the first n message digits: Σ_{i<n} (255 − byte i M)
+unfoldable pub csum : ℕ → ℕ → ℕ
+csum m zero = 0
+csum m (suc n) = csum m n + (255 - byte n m)
+
+-- digit i of the signed message M: its 32 bytes, then the checksum's two bytes
+abbrev pub digit : ℕ → ℕ → ℕ
+digit m i = cond (ltb i 32) (byte i m) (byte (i - 32) (csum m 32))
+
+-- the end of chain i, from the signature's value sg i
+abbrev pub chainEnd : Sha → ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+chainEnd S vk c m sg i = walk S vk (tbase c i) (digit m i) W 0 (sg i)
+
+-- the fold of the first n chain ends
+unfoldable pub fold : Sha → ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+fold S vk c m sg zero = 0
+fold S vk c m sg (suc n) = S.h (le 56 (chainEnd S vk c m sg n + K192 * fold S vk c m sg n))
+
+-- THE VERIFICATION EQUATION: the signature sg on digest m, for vault vk at counter c, against the
+-- stored commitment
+abbrev pub wotsPk : Sha → ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ
+wotsPk S vk c m sg = fold S vk c m sg NCH
+
+abbrev pub wotsOk : Sha → ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → Bool
+wotsOk S vk c m sg commit = eqb (wotsPk S vk c m sg) commit
+
+-- ---- the message a spend signs
+-- tag "coldrat1" (8 bytes, little-endian) ‖ vault (32) ‖ recipient (32) ‖ amount (8) ‖
+-- next commitment (32) ‖ counter (8): 120 bytes
+abbrev pub TAG : ℕ
+TAG = 3563580349095898979
+
+abbrev pub msg : Sha → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+msg S vault recip amount next c =
+  S.h (le 120 (TAG + K64 * (vault + K256 * (recip + K256 * (amount + K64 * (next + K256 * c))))))
