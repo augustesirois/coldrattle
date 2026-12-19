@@ -256,3 +256,10 @@ sstep S e k v ps s r h =
 pub nil-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (s r : PS) → execC S e (seqs []) s ≡ ok r → r ≡ s
 unfolding seqs execC svm.sBPF.Prog.exec
 nil-ok S e s r h = sym (ok-inj _ _ h)
+
+-- the first statement's result is known: continue from it
+pub pstep : (S : svm.Runtime.Pda.Sha) (e : Env) (p : CProg) (ps : List CProg) (s u r : PS) → execC S e p s ≡ ok u
+  → execC S e (seqs (p ∷ ps)) s ≡ ok r → execC S e (seqs ps) u ≡ ok r
+pstep S e p ps s u r hp h =
+  let a = seqs-ok S e p ps s r h in
+  std.Path.subst (λ v. execC S e (seqs ps) v ≡ ok r) (ok-inj _ _ (sym a.1 ∙ hp)) a.2

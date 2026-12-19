@@ -10,7 +10,13 @@ from svm.sBPF.Isa use wsub
 from svm.sBPF.Prog use Env, Loc, PS, setL, Val, Op, ev, kref, binop, b2n, ceq, cne, cle
 from cold.Lang use CProg, execC
 from cold.Vault use checksP, MAGIC, RENT, UMAX
-from cold.Inv use gstep, sstep, nil-ok, ev-bin, ev-lit, ev-loc, ev-ixlen, ev-nacc, ev-ixd, ev-dat, ev-dlen, ev-lam, ev-writable,
+from cold.Lang use K64
+from cold.Vault use verifyP
+from cold.Wots use wotsPk, K256
+from cold.Block use Pre, regOf, aOf, W4
+from cold.Verify use blocks-ok, sumR, sumR-le, foldR, foldR-lt
+from cold.Fold use sgOf, phases, kw-sum
+from cold.Inv use pstep, ev-kw, gstep, sstep, nil-ok, ev-bin, ev-lit, ev-loc, ev-ixlen, ev-nacc, ev-ixd, ev-dat, ev-dlen, ev-lam, ev-writable,
   ev-keq, kref-key, kref-owner, kref-prog, kref-fld, kref-ixd, ceq-t, cne-t, cle-t, b2n-nz, b2n-z
 
 -- a comparison guard that passed
@@ -114,3 +120,72 @@ checks-ok S e db L t h =
      ∙ ap (λ a. (db, setL (setL (setL (setL L 5 (fld 8 db (key e.ix 0) 8)) 6 a) 7 s12.0) 8 s13.0)) e11
      ∙ ap (λ a. (db, setL (setL (setL (setL L 5 (fld 8 db (key e.ix 0) 8)) 6 (rd 8 e.ix.ixd 1)) 7 a) 8 s13.0)) e12
      ∙ ap (λ a. (db, setL (setL (setL (setL L 5 (fld 8 db (key e.ix 0) 8)) 6 (rd 8 e.ix.ixd 1)) 7 (db (key e.ix 0)).lamports) 8 a)) e13)
+
+-- ==== THE VERIFIER ====
+-- run on the digest M in locals 0..3, a verifier phase that succeeds saw the WOTS public key of
+-- (vault key, counter in local 5, M, the signature) equal to the stored commitment, and wrote nothing
+pub verify-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (L : Loc) (t : PS) → ixLen e.ix ≡ 857 → key e.ix 0 < K256
+  → W4 L 0 → regOf L < K256 → execC S e verifyP (db, L) ≡ ok t
+  → (wotsPk S (key e.ix 0) (L 5) (regOf L) (sgOf e) ≡ fld 32 db (key e.ix 0) 16) × (t.0 ≡ db)
+unfolding setL fld
+verify-ok S e db L t eix kl w ml h =
+  let M = regOf L in
+  let s1 = sstep S e _ _ _ _ _ h in
+  let s2 = sstep S e _ _ _ _ _ s1.2 in
+  let s3 = sstep S e _ _ _ _ _ s2.2 in
+  let s4 = sstep S e _ _ _ _ _ s3.2 in
+  let s5 = sstep S e _ _ _ _ _ s4.2 in
+  let s6 = sstep S e _ _ _ _ _ s5.2 in
+  let s7 = sstep S e _ _ _ _ _ s6.2 in
+  let s8 = sstep S e _ _ _ _ _ s7.2 in
+  let s9 = sstep S e _ _ _ _ _ s8.2 in
+  let s10 = sstep S e _ _ _ _ _ s9.2 in
+  let s11 = sstep S e _ _ _ _ _ s10.2 in
+  let e1 : s1.0 ≡ 0 = ev-lit e db _ _ s1.0 s1.1 in
+  let e2 : s2.0 ≡ 0 = ev-lit e db _ _ s2.0 s2.1 in
+  let e3 : s3.0 ≡ 41 = ev-lit e db _ _ s3.0 s3.1 in
+  let e4 = (ev-kw e db _ 0 0 s4.0 s4.1).1 in
+  let e5 = (ev-kw e db _ 0 1 s5.0 s5.1).1 in
+  let e6 = (ev-kw e db _ 0 2 s6.0 s6.1).1 in
+  let e7 = (ev-kw e db _ 0 3 s7.0 s7.1).1 in
+  let e8 : s8.0 ≡ 0 = ev-lit e db _ _ s8.0 s8.1 in
+  let e9 : s9.0 ≡ 0 = ev-lit e db _ _ s9.0 s9.1 in
+  let e10 : s10.0 ≡ 0 = ev-lit e db _ _ s10.0 s10.1 in
+  let e11 : s11.0 ≡ 0 = ev-lit e db _ _ s11.0 s11.1 in
+  let vk = s4.0 + K64 * (s5.0 + K64 * (s6.0 + K64 * s7.0)) in
+  let vke : vk ≡ key e.ix 0 = omega (e4, e5, e6, e7, kw-sum (key e.ix 0) kl) in
+  let L11 = setL (setL (setL (setL (setL (setL (setL (setL (setL (setL (setL L 9 s1.0) 13 s2.0) 14 s3.0) 20 s4.0) 21 s5.0)
+              22 s6.0) 23 s7.0) 32 s8.0) 33 s9.0) 34 s10.0) 35 s11.0 in
+  let pre : Pre e (L 5) vk 0 M 0 0 L11 =
+    (refl, refl, refl, w, e1, e2, e3, omega (e8, e9, e10, e11), (omega e8, omega e9, omega e10, omega e11)) in
+  let b1 = blocks-ok S e db (L 5) vk 0 M 0 0 32 L11 eix omega omega omega pre in
+  let r1 = pstep S e _ _ _ _ t b1.1 s11.2 in
+  let p1 = b1.2 in
+  let z : M / 256 ^ 32 ≡ 0 = omega ml in
+  let s12 = sstep S e _ _ _ _ _ r1 in
+  let x12 : s12.0 ≡ sumR M 0 32 = ev-loc e db _ 9 s12.0 s12.1 ∙ p1.4 in
+  let sl = sumR-le M 0 32 in
+  let L12 = setL b1.0 0 s12.0 in
+  let pre2 : Pre e (L 5) vk 32 (sumR M 0 32) (sumR M 0 32) (foldR S vk (L 5) e 0 M 0 32) L12 =
+    (p1.0, p1.1, omega (x12, p1.2, z, p1.3.0, p1.3.1, p1.3.2, p1.3.3), (omega (x12, sl), p1.3.1, p1.3.2, p1.3.3),
+     p1.4, p1.5, p1.6, p1.7, p1.8) in
+  let b2 = blocks-ok S e db (L 5) vk 32 (sumR M 0 32) (sumR M 0 32) (foldR S vk (L 5) e 0 M 0 32) 2 L12 eix omega (omega sl)
+             (foldR-lt S vk (L 5) e 0 M 0 32 omega) pre2 in
+  let r2 = pstep S e _ _ _ _ t b2.1 s12.2 in
+  let p2 = b2.2 in
+  let pk : aOf b2.0 ≡ wotsPk S vk (L 5) M (sgOf e) = p2.7 ∙ phases S vk (L 5) e M in
+  let g1 = gstep S e _ _ _ _ _ r2 in
+  let c1 = gcmp e db _ _ _ _ g1.0 g1.1 g1.2 in
+  let q1 : b2.0 32 ≡ fld 8 db (key e.ix 0) 16 = sym (ev-loc e db _ 32 c1.0 c1.2) ∙ ceq-t _ _ c1.4 ∙ (ev-dat e db _ 0 8 16 c1.1 c1.3).2 in
+  let g2 = gstep S e _ _ _ _ _ g1.3 in
+  let c2 = gcmp e db _ _ _ _ g2.0 g2.1 g2.2 in
+  let q2 : b2.0 33 ≡ fld 8 db (key e.ix 0) 24 = sym (ev-loc e db _ 33 c2.0 c2.2) ∙ ceq-t _ _ c2.4 ∙ (ev-dat e db _ 0 8 24 c2.1 c2.3).2 in
+  let g3 = gstep S e _ _ _ _ _ g2.3 in
+  let c3 = gcmp e db _ _ _ _ g3.0 g3.1 g3.2 in
+  let q3 : b2.0 34 ≡ fld 8 db (key e.ix 0) 32 = sym (ev-loc e db _ 34 c3.0 c3.2) ∙ ceq-t _ _ c3.4 ∙ (ev-dat e db _ 0 8 32 c3.1 c3.3).2 in
+  let g4 = gstep S e _ _ _ _ _ g3.3 in
+  let c4 = gcmp e db _ _ _ _ g4.0 g4.1 g4.2 in
+  let q4 : b2.0 35 ≡ fld 8 db (key e.ix 0) 40 = sym (ev-loc e db _ 35 c4.0 c4.2) ∙ ceq-t _ _ c4.4 ∙ (ev-dat e db _ 0 8 40 c4.1 c4.3).2 in
+  let fin = nil-ok S e _ t g4.3 in
+  let wd = svm.sBPF.Words.rd32-words (db (key e.ix 0)).bytes 16 in
+  (ap (λ v. wotsPk S v (L 5) M (sgOf e)) (sym vke) ∙ sym pk ∙ omega (q1, q2, q3, q4, wd), ap (λ u. u.0) fin)
