@@ -92,7 +92,7 @@ jobs:
         working-directory: coldrattle
         run: |
           H=tools/harness/target/release/coldrattle-harness
-          "$H" keys vault alice bob carol usdc other vault_usdc alice_usdc bob_usdc carol_usdc vault_other alice_other bob_other foreign pda:vault > "$RUNNER_TEMP/keys-tok.json"
+          "$H" keys vault alice bob carol usdc other vault_usdc alice_usdc bob_usdc carol_usdc vault_other alice_other bob_other foreign fake t22 meta22 fee22 hook22 nt22 pd22 vault_t22 alice_t22 bob_t22 vault_meta22 bob_meta22 vault_fee22 bob_fee22 vault_hook22 bob_hook22 vault_nt22 bob_nt22 vault_pd22 bob_pd22 pda:vault > "$RUNNER_TEMP/keys-tok.json"
           python3 tools/wots.py scenario-tokens "$RUNNER_TEMP/keys-tok.json" > "$RUNNER_TEMP/scenario-tok.json"
           set +e
           "$H" run "$RUNNER_TEMP/scenario-tok.json" "$RUNNER_TEMP/coldtokens.so" "$RUNNER_TEMP/report-tok.md"

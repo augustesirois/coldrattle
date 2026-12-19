@@ -29,7 +29,7 @@ const PROGRAM_ID = env('PROGRAM_ID');
 const WOTS = env('WOTS');
 
 const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
-const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+const MEMO = 'MemoSq4gqABAXKb96qnH8TYDA1nDsMRbUQAMBQ2xhn5S';
 const TLEN = 56; // the token vault account
 const MINT_LEN = 82;
 const ACC_LEN = 165;
@@ -284,8 +284,8 @@ await expectTokens({ funder: SUPPLY - DEPOSIT, vault: DEPOSIT, r0: 0n, r1: 0n },
 const tspend = (k, dst, amount, next) =>
   JSON.parse(wots('tspend', vk, k, hex(mintKey.address), hex(tok.vault.address), hex(dst), amount, next));
 const s0 = tspend(0, tok.r0.address, SPEND0, C[1]);
-// refusals before the real spend, simulated: Token-2022 in the Token program's place (15)
-await simulate('token spend 0 with Token-2022 as the token program (simulated)', [spendIx(tok.r0.address, s0.data, { program: TOKEN_2022 })], custom(15));
+// refusals before the real spend, simulated: a program that is not a token program in its place (15)
+await simulate('token spend 0 with the Memo program as the token program (simulated)', [spendIx(tok.r0.address, s0.data, { program: MEMO })], custom(15));
 const st0 = await send('token spend: 100 tokens at counter 0 (WOTS signature, CPI TransferChecked), next C1', [spendIx(tok.r0.address, s0.data)], {
   cu: SPEND_CU,
 });

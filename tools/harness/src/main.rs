@@ -16,7 +16,8 @@
 //!     | {"create": {"from": name, "to": name, "lamports": n, "space": n}}   (System create_account, owner = the program)
 //!     | {"transfer": {"from": name, "to": name, "lamports": n}}            (System transfer)
 //!     | {"spl_transfer": {"from": name, "to": name, "authority": name, "amount": n}}  (Token Transfer)
-//!   expect: "ok" | {"custom": n} | {"error": substring of the error}
+//!     | {"spl_transfer": {..., "program": "token2022", "mint": name, "decimals": n}}  (TransferChecked)
+//!   expect: "ok" | {"custom": n} | {"error": substring of the error} | "fail" (any error)
 //!   post: {"lamports": {name: n}, "token": {name: token amount}, "data": {name: hex}}
 //!   names: "token" and "token2022" are the Token programs, "pda:V" the PDA of seeds [key of V].
 //! Every transaction is paid by "payer", asks for 1,400,000 compute units, and is a legacy
@@ -132,12 +133,31 @@ fn build_ix(w: &World, ix: &Value, signers: &mut Vec<String>) -> Instruction {
     } else if let Some(t) = ix.get("spl_transfer") {
         let (from, to, auth) = (t["from"].as_str().unwrap(), t["to"].as_str().unwrap(), t["authority"].as_str().unwrap());
         signers.push(auth.to_string());
-        let mut data = vec![3u8];
-        data.extend(u64le(t["amount"].as_u64().unwrap()));
-        Instruction {
-            program_id: w.key("token"),
-            accounts: vec![AccountMeta::new(w.key(from), false), AccountMeta::new(w.key(to), false), AccountMeta::new_readonly(w.key(auth), true)],
-            data,
+        let prog = w.key(t.get("program").and_then(|p| p.as_str()).unwrap_or("token"));
+        let amount = u64le(t["amount"].as_u64().unwrap());
+        if let Some(mint) = t.get("mint").and_then(|m| m.as_str()) {
+            // TransferChecked: [source, mint, destination, authority], data [12, amount, decimals]
+            let mut data = vec![12u8];
+            data.extend(amount);
+            data.push(t["decimals"].as_u64().unwrap() as u8);
+            Instruction {
+                program_id: prog,
+                accounts: vec![
+                    AccountMeta::new(w.key(from), false),
+                    AccountMeta::new_readonly(w.key(mint), false),
+                    AccountMeta::new(w.key(to), false),
+                    AccountMeta::new_readonly(w.key(auth), true),
+                ],
+                data,
+            }
+        } else {
+            let mut data = vec![3u8];
+            data.extend(amount);
+            Instruction {
+                program_id: prog,
+                accounts: vec![AccountMeta::new(w.key(from), false), AccountMeta::new(w.key(to), false), AccountMeta::new_readonly(w.key(auth), true)],
+                data,
+            }
         }
     } else if let Some(t) = ix.get("transfer") {
         let (from, to) = (t["from"].as_str().unwrap(), t["to"].as_str().unwrap());
@@ -253,6 +273,8 @@ fn run(scenario: &str, so: &str, report: &str) -> i32 {
         } else if let Some(c) = expect.get("custom") {
             let c = c.as_u64().unwrap();
             (format!("Custom({c})"), got.contains(&format!("Custom({c})")))
+        } else if expect.as_str() == Some("fail") {
+            ("any error".to_string(), got != "ok")
         } else if let Some(e) = expect.get("error").and_then(|e| e.as_str()) {
             (e.to_string(), got != "ok" && got.contains(e))
         } else {

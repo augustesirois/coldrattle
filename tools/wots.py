@@ -261,6 +261,34 @@ def token_acc_data(mint: bytes, owner: bytes, amount: int, state: int = 1) -> by
     return mint + owner + amount.to_bytes(8, "little") + bytes(36) + bytes([state]) + bytes(12) + bytes(8) + bytes(36)
 
 
+# ---- Token-2022 (TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb): the same base layouts, then for an
+# account with extensions the account type at byte 165 (1 mint, 2 account; a mint is zero-padded to 165)
+# and TLV entries (u16 type, u16 length, value)
+def rent(n: int) -> int:
+    return (128 + n) * 6960
+
+
+def tlv(t: int, v: bytes = b"") -> bytes:
+    return t.to_bytes(2, "little") + len(v).to_bytes(2, "little") + v
+
+
+def mint22(decimals: int, supply: int, exts) -> bytes:
+    base = mint_data(decimals, supply)
+    return base if exts is None else base + bytes(165 - 82) + b"\x01" + exts
+
+
+def acc22(mint: bytes, owner: bytes, amount: int, exts) -> bytes:
+    base = token_acc_data(mint, owner, amount)
+    return base if exts is None else base + b"\x02" + exts
+
+
+def fee_config(bps: int, maximum: int) -> bytes:
+    # TransferFeeConfig: config authority, withdraw authority, withheld amount, older fee, newer fee
+    # (TransferFee = epoch u64, maximum fee u64, basis points u16)
+    fee = (0).to_bytes(8, "little") + maximum.to_bytes(8, "little") + bps.to_bytes(2, "little")
+    return bytes(32) + bytes(32) + bytes(8) + fee + fee
+
+
 def scenario_tokens(keys: dict) -> dict:
     """the LiteSVM scenario of the token vault program (keys from `coldrattle-harness keys`)"""
     import random
@@ -278,6 +306,41 @@ def scenario_tokens(keys: dict) -> dict:
     owner_of = {"vault_usdc": pda, "vault_other": pda, "alice_usdc": K["alice"], "alice_other": K["alice"],
                 "bob_usdc": K["bob"], "bob_other": K["bob"], "carol_usdc": K["carol"]}
     mint_name = {usdc: "usdc", other: "other"}
+    # Token-2022 mints: name -> (decimals, mint extensions); extension types: 1 TransferFeeConfig,
+    # 2 TransferFeeAmount, 7 ImmutableOwner, 9 NonTransferable, 12 PermanentDelegate,
+    # 13 NonTransferableAccount, 14 TransferHook, 15 TransferHookAccount, 18 MetadataPointer
+    M22 = {
+        "t22": (6, None),
+        "meta22": (6, tlv(18, bytes(32) + K["meta22"])),
+        "fee22": (6, tlv(1, fee_config(100, 2**64 - 1))),
+        "hook22": (6, tlv(14, bytes(32) + K["fake"])),
+        "nt22": (6, tlv(9)),
+        "pd22": (6, tlv(12, K["alice"])),
+    }
+    # Token-2022 token accounts: name -> (mint, owner, balance, account extensions)
+    A22 = {
+        "vault_t22": ("t22", pda, 0, None),
+        "alice_t22": ("t22", K["alice"], 500_000_000, tlv(7)),
+        "bob_t22": ("t22", K["bob"], 0, tlv(7)),
+        "vault_meta22": ("meta22", pda, 400_000_000, tlv(7)),
+        "bob_meta22": ("meta22", K["bob"], 0, tlv(7)),
+        "vault_fee22": ("fee22", pda, 400_000_000, tlv(2, bytes(8))),
+        "bob_fee22": ("fee22", K["bob"], 0, tlv(2, bytes(8))),
+        "vault_hook22": ("hook22", pda, 400_000_000, tlv(15, b"\x00")),
+        "bob_hook22": ("hook22", K["bob"], 0, tlv(15, b"\x00")),
+        "vault_nt22": ("nt22", pda, 400_000_000, tlv(7) + tlv(13)),
+        "bob_nt22": ("nt22", K["bob"], 0, tlv(7) + tlv(13)),
+        "vault_pd22": ("pd22", pda, 400_000_000, None),
+        "bob_pd22": ("pd22", K["bob"], 0, None),
+    }
+    for n, (m, ow, b, _) in A22.items():
+        bal[n] = b
+        bal0[n] = b
+        mint_of[n] = K[m]
+        owner_of[n] = ow
+    for m in M22:
+        mint_name[K[m]] = m
+    prog_of = {n: "token2022" for n in A22}
     steps = []
     ctr = [0]
 
@@ -347,8 +410,8 @@ def scenario_tokens(keys: dict) -> dict:
          {"custom": 14})
     step("token spend: a SOL-vault signature (tag coldrat1) over the same fields",
          [vix(T, spend_data(amt, C[1], sign(SEED, vk, 0, digest(vk, K["bob_usdc"], amt, C[1], 0))))], {"custom": 14})
-    step("token spend: Token-2022 as the token program",
-         [vix(tmetas("vault_usdc", "usdc", "bob_usdc", prog="token2022"), spend_data(amt, C[1], good))], {"custom": 15})
+    step("token spend: Token-2022 named as the token program for classic accounts (Token-2022 refuses)",
+         [vix(tmetas("vault_usdc", "usdc", "bob_usdc", prog="token2022"), spend_data(amt, C[1], good))], "fail", state_post())
     step("token spend: a fake token program",
          [vix(tmetas("vault_usdc", "usdc", "bob_usdc", prog="fake"), spend_data(amt, C[1], good))], {"custom": 15})
     step("token spend: source = destination",
@@ -374,7 +437,8 @@ def scenario_tokens(keys: dict) -> dict:
         bal[dst] += a
         ctr[0] += 1
         step(f"{label} (counter {c}; {h} chain hashes)",
-             [vix(tmetas(src, mint_name[mint_of[src]], dst), spend_data(a, C[c + 1], sig))], "ok", state_post())
+             [vix(tmetas(src, mint_name[mint_of[src]], dst, prog=prog_of.get(src, "token")), spend_data(a, C[c + 1], sig))],
+             "ok", state_post())
         return sig
 
     good = ok_spend("token spend 100 USDC to bob", "vault_usdc", "bob_usdc", amt)
@@ -429,6 +493,46 @@ def scenario_tokens(keys: dict) -> dict:
             bal[dst] += a
             ctr[0] += 1
         step(f"random {n}: {kind}, {a} from {src} to {dst} (counter {c})", [vix(metas, data)], expect, state_post())
+
+    # ---- Token-2022
+    def t22(src, dst, **kw):
+        return tmetas(src, mint_name[mint_of[src]], dst, prog="token2022", **kw)
+
+    dep = 300_000_000
+    bal["alice_t22"] -= dep
+    bal["vault_t22"] += dep
+    step("Token-2022: deposit 300 T22 (TransferChecked from alice to the vault's 165-byte token account)",
+         [{"spl_transfer": {"from": "alice_t22", "to": "vault_t22", "authority": "alice", "amount": dep,
+                            "program": "token2022", "mint": "t22", "decimals": 6}}], "ok", state_post())
+    c = ctr[0]
+    a = 1_000_000
+    sig = tsign(c, "vault_t22", "bob_t22", a, C[c + 1])
+    step("Token-2022: the classic Token program named for Token-2022 accounts (the classic program refuses)",
+         [vix(tmetas("vault_t22", "t22", "bob_t22", prog="token"), spend_data(a, C[c + 1], sig))], "fail", state_post())
+    ok_spend("Token-2022: token spend 1 T22 to bob's 170-byte account (ImmutableOwner)", "vault_t22", "bob_t22", a)
+    ok_spend("Token-2022: token spend 25 META22 (a mint with a metadata pointer)", "vault_meta22", "bob_meta22", 25_000_000)
+    c = ctr[0]
+    a = 1_000_000
+    fee = (a * 100 + 9_999) // 10_000
+    sig = tsign(c, "vault_fee22", "bob_fee22", a, C[c + 1])
+    bal["vault_fee22"] -= a
+    bal["bob_fee22"] += a - fee
+    ctr[0] += 1
+    step(f"Token-2022: token spend of a 1% transfer-fee mint: the vault sends {a}, bob receives {a - fee} (counter {c})",
+         [vix(t22("vault_fee22", "bob_fee22"), spend_data(a, C[c + 1], sig))], "ok", state_post())
+    for m, what in [("hook22", "a transfer-hook mint (the hook's accounts are not passed)"), ("nt22", "a non-transferable mint")]:
+        c = ctr[0]
+        sig = tsign(c, f"vault_{m}", f"bob_{m}", 5, C[c + 1])
+        step(f"Token-2022: token spend of {what}: Token-2022 refuses and nothing changes, the counter included",
+             [vix(t22(f"vault_{m}", f"bob_{m}"), spend_data(5, C[c + 1], sig))], "fail", state_post())
+    ok_spend("Token-2022: token spend 10 PD22 (a mint with a permanent delegate)", "vault_pd22", "bob_pd22", 10_000_000)
+    pdx = 50_000_000
+    bal["vault_pd22"] -= pdx
+    bal["bob_pd22"] += pdx
+    step("Token-2022: the mint's PERMANENT DELEGATE (alice) moves the vault's tokens with no WOTS signature "
+         "(a property of such mints that no vault can stop: docs/TOKENS.md)",
+         [{"spl_transfer": {"from": "vault_pd22", "to": "bob_pd22", "authority": "alice", "amount": pdx,
+                            "program": "token2022", "mint": "pd22", "decimals": 6}}], "ok", state_post())
     assert ctr[0] + 2 < NK
 
     accounts = [
@@ -439,7 +543,15 @@ def scenario_tokens(keys: dict) -> dict:
         {"name": "usdc", "owner": "token", "lamports": MINT_RENT, "data": mint_data(6, 1_000_000_000).hex()},
         {"name": "other", "owner": "token", "lamports": MINT_RENT, "data": mint_data(9, 9_000_000_000).hex()},
     ]
+    for m, (dec, ext) in M22.items():
+        d = mint22(dec, sum(b for (mm, _, b, _) in A22.values() if mm == m), ext)
+        accounts.append({"name": m, "owner": "token2022", "lamports": rent(len(d)), "data": d.hex()})
     for n in bal:
+        if n in A22:
+            m, ow, b, ext = A22[n]
+            d = acc22(K[m], ow, b, ext)
+            accounts.append({"name": n, "owner": "token2022", "lamports": rent(len(d)), "data": d.hex()})
+            continue
         accounts.append({"name": n, "owner": "token", "lamports": TOKEN_RENT,
                          "data": token_acc_data(mint_of[n], owner_of[n], bal0[n]).hex()})
     return {"packet": 4096, "accounts": accounts, "steps": steps}

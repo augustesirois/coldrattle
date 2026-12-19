@@ -8,11 +8,12 @@
 -- SHA-256 as an abstract function), plus
 --   HostCpi     (cold.CpiBlock) the host's sol_invoke_signed_c decodes the request with Agave's C ABI
 --               and applies Agave's CPI account rules, or aborts; PDA signing is not modelled
---   TokenCallee (cold.TokRules) the callee is the classic Token program as svm-antt models it
---               (svm.Spl.tokenProgram); from it, the callee keeps account shapes (`keepsT`)
+--   TokenCallee (cold.TokRules) invoked as Token-2022, the callee does what cold.TokRules.Spec22
+--               states and keeps account shapes; otherwise it is the classic Token program as
+--               svm-antt models it (svm.Spl.tokenProgram); either way it keeps account shapes (`keepsT`)
 from Prim.Native.Nat use ℕ, ◌<◌
 from std.Logic use ◌⊎◌, inl, inr
-from std.Path use sym, ap, ◌≡◌, ◌∙◌
+from std.Path use ap, ◌≡◌, ◌∙◌
 from svm.Account use Db, ok, err
 from svm.Serial use image
 from svm.Runtime.Pda use Sha
@@ -23,13 +24,13 @@ from cold.ShaBlock use HostSha
 from cold.CpiBlock use HostCpi, CalleeKeeps
 from cold.CompileC use compileT-ok
 from cold.TokVault use tokens, tokens-wf
-from cold.TokRules use TokOutcome, tokens-ok, TokenCallee
+from cold.TokRules use TokOutcome, tokens-ok, TokenCallee, tc-bl
 from cold.Rules use either
 
--- the Token model keeps every account's length, owner, executable flag and lamports
+-- the token callee keeps every account's length, owner, executable flag and lamports
 pub keepsT : (X : Ctx) → TokenCallee X.callee → CalleeKeeps X
 keepsT X tc cix db d h sm =
-  let bl = svm.Shape.invoke-bl X.callee X.ix.prog cix db d (λ p hp. svm.Shape.token-bl cix db p (sym (tc cix db) ∙ hp)) h in
+  let bl = svm.Shape.invoke-bl X.callee X.ix.prog cix db d (λ p hp. tc-bl X.callee tc cix db p hp) h in
   λ k. ((bl k).1 ∙ (sm k).0, ap (λ a. a.owner) ((bl k).0) ∙ (sm k).1, ap (λ a. a.executable) ((bl k).0) ∙ (sm k).2,
         rw (ap (λ a. a.lamports) ((bl k).0)) (sm k).3)
 

@@ -6,22 +6,23 @@ from native.Bool use eqb
 from std.Bool use true, false
 from std.List use [], ◌∷◌, ◌++◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from std.Logic use ◌⊎◌, inl, inr
 from svm.Bytes use rd, le
 from svm.Account use Db, Ix, ok, bind, bind-ok, key, nAccs, ixLen, fld, isWritable, put, ltb-of-lt
 from svm.sBPF.Isa use wadd
 from svm.sBPF.Prog use Env, Loc, PS, setL, b2n, cpiIx, accChk
-from svm.Spl use TOKEN_PROGRAM
+from svm.Spl use TOKEN_PROGRAM, TOKEN_2022_PROGRAM
 from cold.Lang use execC, K64, set4
 from cold.Vault use verifyP, UMAX
 from cold.CorrectC use execC-keeps
 from cold.Wots use wotsPk, K256
 from cold.Block use regOf, W4
 from cold.Fold use sgOf, kw-sum
-from cold.Inv use pstep2, seqs-ok, ok-inj, wfld-ok, wkey-ok, ev-kw, gstep, sstep, nil-ok, ev-bin, ev-lit, ev-loc, ev-ixlen, ev-nacc,
+from cold.Inv use cite-ok, pstep2, seqs-ok, ok-inj, wfld-ok, wkey-ok, ev-kw, gstep, sstep, nil-ok, ev-bin, ev-lit, ev-loc, ev-ixlen, ev-nacc,
   ev-ixd, ev-dat, ev-dlen, ev-writable, ev-keq, kref-key, kref-owner, kref-prog, kref-fld, kref-ixd, ceq-t, cne-t, cle-t, b2n-nz, b2n-z
 from cold.Spend use gcmp, verify-ok
-from cold.Rules use KeysOk
-from cold.TokVault use TMAGIC, TTAG, msgT, checksT, msgTP, effectsT, cpiT, spendT, metasT
+from cold.Rules use KeysOk, either, csplit
+from cold.TokVault use TMAGIC, TTAG, msgT, progChk, progK, progZ, checksT, msgTP, effectsT, cpiT, spendT, metasT
 
 -- the account facts a token spend's checks establish
 abbrev pub TokChecks : Env → Db → Type 0
@@ -31,9 +32,54 @@ TokChecks e db = (ixLen e.ix ≡ 857) × (6 ≤ nAccs e.ix)
   × (fld 8 db (key e.ix 0) 0 ≡ TMAGIC)
   × (isWritable e.ix 0 ≡ true) × (isWritable e.ix 1 ≡ true) × (isWritable e.ix 3 ≡ true)
   × (eqb (key e.ix 1) (key e.ix 3) ≡ false)
-  × (key e.ix 5 ≡ TOKEN_PROGRAM)
+  × ((key e.ix 5 ≡ TOKEN_PROGRAM) ⊎ (key e.ix 5 ≡ TOKEN_2022_PROGRAM))
   × ((fld 8 db (key e.ix 0) 8 ≡ UMAX) → ⊥)
   × (eqb (rd 32 e.ix.ixd 9) (fld 32 db (key e.ix 0) 16) ≡ false)
+
+-- the token program check: account 5 is the classic Token program or Token-2022
+pub progChk-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (L : Loc) (t : PS) → key e.ix 5 < K256
+  → execC S e progChk (db, L) ≡ ok t → ((key e.ix 5 ≡ TOKEN_PROGRAM) ⊎ (key e.ix 5 ≡ TOKEN_2022_PROGRAM)) × (t ≡ (db, L))
+progChk-ok S e db L t k5 h =
+  let c = cite-ok S e _ _ _ _ t h in
+  let i = ev-bin e db L _ _ _ c.0 c.1 in
+  let y0 = (ev-kw e db L 5 0 i.0 i.2).1 in
+  let l0 = ev-lit e db L _ i.1 i.3 in
+  either
+    (λ x.
+      let q : eqb (svm.sBPF.Prog.binop svm.sBPF.Prog.ceq i.0 i.1) 0 ≡ false = rw (← i.4) x.0 in
+      let x0 = ceq-t _ _ q ∙ l0 in
+      let g1 = gstep S e _ _ _ _ _ x.1 in
+      let c1 = gcmp e db L _ _ _ g1.0 g1.1 g1.2 in
+      let x1 = ceq-t _ _ c1.4 ∙ ev-lit e db L _ c1.1 c1.3 in
+      let y1 = (ev-kw e db L 5 1 c1.0 c1.2).1 in
+      let g2 = gstep S e _ _ _ _ _ g1.3 in
+      let c2 = gcmp e db L _ _ _ g2.0 g2.1 g2.2 in
+      let x2 = ceq-t _ _ c2.4 ∙ ev-lit e db L _ c2.1 c2.3 in
+      let y2 = (ev-kw e db L 5 2 c2.0 c2.2).1 in
+      let g3 = gstep S e _ _ _ _ _ g2.3 in
+      let c3 = gcmp e db L _ _ _ g3.0 g3.1 g3.2 in
+      let x3 = ceq-t _ _ c3.4 ∙ ev-lit e db L _ c3.1 c3.3 in
+      let y3 = (ev-kw e db L 5 3 c3.0 c3.2).1 in
+      (inl (omega (x0, y0, x1, y1, x2, y2, x3, y3, kw-sum (key e.ix 5) k5)), nil-ok S e _ t g3.3))
+    (λ x.
+      let g0 = gstep S e _ _ _ _ _ x.1 in
+      let c0 = gcmp e db L _ _ _ g0.0 g0.1 g0.2 in
+      let x0 = ceq-t _ _ c0.4 ∙ ev-lit e db L _ c0.1 c0.3 in
+      let z0 = (ev-kw e db L 5 0 c0.0 c0.2).1 in
+      let g1 = gstep S e _ _ _ _ _ g0.3 in
+      let c1 = gcmp e db L _ _ _ g1.0 g1.1 g1.2 in
+      let x1 = ceq-t _ _ c1.4 ∙ ev-lit e db L _ c1.1 c1.3 in
+      let y1 = (ev-kw e db L 5 1 c1.0 c1.2).1 in
+      let g2 = gstep S e _ _ _ _ _ g1.3 in
+      let c2 = gcmp e db L _ _ _ g2.0 g2.1 g2.2 in
+      let x2 = ceq-t _ _ c2.4 ∙ ev-lit e db L _ c2.1 c2.3 in
+      let y2 = (ev-kw e db L 5 2 c2.0 c2.2).1 in
+      let g3 = gstep S e _ _ _ _ _ g2.3 in
+      let c3 = gcmp e db L _ _ _ g3.0 g3.1 g3.2 in
+      let x3 = ceq-t _ _ c3.4 ∙ ev-lit e db L _ c3.1 c3.3 in
+      let y3 = (ev-kw e db L 5 3 c3.0 c3.2).1 in
+      (inr (omega (x0, z0, x1, y1, x2, y2, x3, y3, kw-sum (key e.ix 5) k5)), nil-ok S e _ t g3.3))
+    (csplit (eqb c.0 0) (execC S e progK (db, L)) _ t c.2)
 
 -- the locals after the checks: 5 counter, 6 amount, 63 the mint's decimals
 abbrev pub LcT : Env → Db → Loc → Loc
@@ -71,24 +117,10 @@ checksT-ok S e db L t ks h =
   let k9 = ev-keq e db L _ _ c9.0 c9.2 in
   let z9 : c9.0 ≡ 0 = ceq-t _ _ c9.4 ∙ ev-lit e db L _ c9.1 c9.3 in
   let f9 : eqb (key e.ix 1) (key e.ix 3) ≡ false = rw (← (kref-key e db 1 k9.0 k9.2).1, ← (kref-key e db 3 k9.1 k9.3).1) (b2n-z _ (sym k9.4 ∙ z9)) in
-  let g10 = gstep S e _ _ _ _ _ g9.3 in
-  let c10 = gcmp e db L _ _ _ g10.0 g10.1 g10.2 in
-  let x10 = ceq-t _ _ c10.4 ∙ ev-lit e db L _ c10.1 c10.3 in
-  let y10 = (ev-kw e db L 5 0 c10.0 c10.2).1 in
-  let g11 = gstep S e _ _ _ _ _ g10.3 in
-  let c11 = gcmp e db L _ _ _ g11.0 g11.1 g11.2 in
-  let x11 = ceq-t _ _ c11.4 ∙ ev-lit e db L _ c11.1 c11.3 in
-  let y11 = (ev-kw e db L 5 1 c11.0 c11.2).1 in
-  let g12 = gstep S e _ _ _ _ _ g11.3 in
-  let c12 = gcmp e db L _ _ _ g12.0 g12.1 g12.2 in
-  let x12 = ceq-t _ _ c12.4 ∙ ev-lit e db L _ c12.1 c12.3 in
-  let y12 = (ev-kw e db L 5 2 c12.0 c12.2).1 in
-  let g13 = gstep S e _ _ _ _ _ g12.3 in
-  let c13 = gcmp e db L _ _ _ g13.0 g13.1 g13.2 in
-  let x13 = ceq-t _ _ c13.4 ∙ ev-lit e db L _ c13.1 c13.3 in
-  let y13 = (ev-kw e db L 5 3 c13.0 c13.2).1 in
-  let f10 : key e.ix 5 ≡ TOKEN_PROGRAM = omega (x10, y10, x11, y11, x12, y12, x13, y13, kw-sum (key e.ix 5) (ks 5 (omega f2))) in
-  let s14 = sstep S e _ _ _ _ _ g13.3 in
+  let a10 = seqs-ok S e progChk _ _ t g9.3 in
+  let f10 = (progChk-ok S e db L a10.0 (ks 5 (omega f2)) a10.1).0 in
+  let h10 = pstep2 S e progChk _ _ t g9.3 (db, L) (λ u hu. (progChk-ok S e db L u (ks 5 (omega f2)) hu).1) in
+  let s14 = sstep S e _ _ _ _ _ h10 in
   let e14 = (ev-dat e db L 0 8 8 s14.0 s14.1).2 in
   let g15 = gstep S e _ _ _ _ _ s14.2 in
   let c15 = gcmp e db _ _ _ _ g15.0 g15.1 g15.2 in

@@ -5,13 +5,13 @@
 --                          [48, 56) bump of the authority PDA (u64; its low byte is a seed)
 --   init  (op 0): accounts [vault: signer, writable], data op ‖ commitment (32) ‖ bump (u64) = 41 bytes
 --   spend (op 1): accounts [vault: w, source token account: w, mint, destination token account: w,
---                 authority PDA, Token program],
+--                 authority PDA, token program: the classic Token program or Token-2022],
 --                 data op ‖ amount (u64) ‖ next commitment (32) ‖ signature (34 × 24)   = 857 bytes
 -- A spend checks a WOTS signature (cold.Wots) of
 --   msgT(vault, mint, source, destination, amount, next commitment, counter)
 -- under the stored commitment, with the SOL vault's verifier (cold.Vault.verifyP, unchanged), stores
--- the next commitment and counter + 1, then makes one CPI: the classic Token program's TransferChecked
--- of `amount` from source to destination, signed by the PDA [vault key, bump]. The program never
+-- the next commitment and counter + 1, then makes one CPI: the token program's TransferChecked of
+-- `amount` from source to destination, signed by the PDA [vault key, bump]. The program never
 -- writes lamports.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
 from std.Bool use true
@@ -54,6 +54,16 @@ TOK2 = 10463932726783620124
 abbrev pub TOK3 : ℕ
 TOK3 = 12178014311288245306
 
+-- Token-2022 TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb (svm.Spl.TOKEN_2022_PROGRAM), the same way
+abbrev pub TZ0 : ℕ
+TZ0 = 16037166466943343878
+abbrev pub TZ1 : ℕ
+TZ1 = 15766377600162546200
+abbrev pub TZ2 : ℕ
+TZ2 = 2814109315776649910
+abbrev pub TZ3 : ℕ
+TZ3 = 18197816669093084670
+
 -- TransferChecked's tag, the mint's decimals offset
 abbrev pub TC_TAG : ℕ
 TC_TAG = 12
@@ -90,6 +100,24 @@ initT = seqs
   , P (wkey 0 16 (kIxd 1))
   , P (wfld 0 8 (lit 48) (ixd 8 (lit OFF_BUMP))) ]
 
+-- ---- the token program account (5) is the classic Token program or Token-2022: its first word picks
+--      which one, and its other words must then match that program
+abbrev pub progK : CProg
+progK = seqs
+  [ guard (bin ceq (kw 5 1) (lit TOK1)) E_TOKEN_PROGRAM
+  , guard (bin ceq (kw 5 2) (lit TOK2)) E_TOKEN_PROGRAM
+  , guard (bin ceq (kw 5 3) (lit TOK3)) E_TOKEN_PROGRAM ]
+
+abbrev pub progZ : CProg
+progZ = seqs
+  [ guard (bin ceq (kw 5 0) (lit TZ0)) E_TOKEN_PROGRAM
+  , guard (bin ceq (kw 5 1) (lit TZ1)) E_TOKEN_PROGRAM
+  , guard (bin ceq (kw 5 2) (lit TZ2)) E_TOKEN_PROGRAM
+  , guard (bin ceq (kw 5 3) (lit TZ3)) E_TOKEN_PROGRAM ]
+
+abbrev pub progChk : CProg
+progChk = cite (bin ceq (kw 5 0) (lit TOK0)) progK progZ
+
 -- ---- token spend: the checks, the signed message, the 34 chains, the vault's update, the CPI
 abbrev pub checksT : CProg
 checksT = seqs
@@ -102,10 +130,7 @@ checksT = seqs
   , guard (writable 1) E_WRITABLE
   , guard (writable 3) E_WRITABLE
   , guard (bin ceq (keq (kKey 1) (kKey 3)) (lit 0)) E_SAME
-  , guard (bin ceq (kw 5 0) (lit TOK0)) E_TOKEN_PROGRAM
-  , guard (bin ceq (kw 5 1) (lit TOK1)) E_TOKEN_PROGRAM
-  , guard (bin ceq (kw 5 2) (lit TOK2)) E_TOKEN_PROGRAM
-  , guard (bin ceq (kw 5 3) (lit TOK3)) E_TOKEN_PROGRAM
+  , progChk
   , P (set 5 (dat 0 8 (lit 8)))
   , guard (bin cne (loc 5) (lit UMAX)) E_EXHAUSTED
   , P (set 6 (ixd 8 (lit OFF_AMT)))
