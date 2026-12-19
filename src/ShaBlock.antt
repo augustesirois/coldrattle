@@ -1,0 +1,194 @@
+-- The `sha` statement's compiled block is correct (`cp-sha`), given what the host's `sol_sha256`
+-- does on the one call shape the compiler emits (`HostSha`).
+--
+-- Modelled on svm-antt's `cp-clock` (svm.sBPF.CorrectP): the Clock syscall there is trusted through
+-- the hypothesis `HostClk`; here `sol_sha256` is trusted through `HostSha`, stated the same way.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr, le
+from svm.Account use Db, Res, ok, err, bind
+from svm.Runtime.Pda use Sha
+from svm.sBPF.Isa use Cfg, St, Mem, setR, U64, Insn, ldx, stx, st, alu64, amov, asub, reg, imm, syscall, STACK_SIZE
+from svm.sBPF.Hoare use Spec, In, spec-seq, spec-one, in-l, in-r
+from svm.sBPF.Sim use Ctx, envOf, Rep, Frm, TOP, rep-reg
+from svm.sBPF.Prog use Loc, PS, setL
+from svm.sBPF.Compile use SCRB
+from svm.sBPF.Correct use lt-of, and-l, and-r, leb-t, spec-alu, spec-stf, sext32-small, alu-sub-le
+from svm.sBPF.CorrectP use rep-loc, spec-sys
+from cold.Lang use CProg, sha, vals, set4, hashL, execC, cpc, wfC, shaCode, H_SHA256, K64, w0, w1, w2, w3
+
+abbrev pub MS : ℕ
+MS = 8589934592
+
+-- TRUSTED (like svm-antt's HostClk): the host's sol_sha256, called as the compiled code calls it
+-- (r1 = the frame's scratch area holding one (addr, len) slice that lies in frame 0, r2 = 1,
+-- r3 = 32 bytes of frame 0), returns 0 and writes the SHA-256 of the slice's bytes at r3, changing
+-- nothing else. (Agave also charges 85 + max(10, len / 2) compute units; CU are not modelled here,
+-- as in svm-antt.)
+abbrev pub HostSha : Sha → Cfg → Type 0
+HostSha S C = (rs : ℕ → ℕ) (m : Mem) (o l r : ℕ)
+  → rs 1 ≡ MS + SCRB → rs 2 ≡ 1 → rs 3 ≡ MS + r → length m.stack ≡ STACK_SIZE
+  → rd 8 m.stack SCRB ≡ MS + o → rd 8 m.stack (SCRB + 8) ≡ l → o + l ≤ 4096 → r + 32 ≤ 4096
+  → C.host H_SHA256 rs m svm.sBPF.Isa.u0 ≡ svm.sBPF.Isa.sysOk 0 (record m { stack = wr 32 m.stack r (S.h (le l (rd l m.stack o))) }) svm.sBPF.Isa.u0
+
+abbrev pub PostC : Sha → Ctx → CProg → Db → Loc → St → Type 0
+PostC S X p db L t = (r : PS) × (execC S (envOf X) p (db, L) ≡ ok r) × Rep X r.0 r.1 t
+
+abbrev pub FailC : Sha → Ctx → CProg → Db → Loc → St → Type 0
+FailC S X p db L t = (t.stat ≡ svm.sBPF.Isa.halted) × (execC S (envOf X) p (db, L) ≡ err (t.regs 0))
+
+-- ---- the bytes the slice covers are the locals' words
+pub rd-locals : (X : Ctx) (L : Loc) (stk : List ℕ) → Frm X L stk → (n s : ℕ) → s + n ≤ 192 → rd (8 * n) stk (8 * s) ≡ vals L s n
+unfolding vals
+rd-locals X L stk f zero s h = unfold svm.Bytes.rd in refl
+rd-locals X L stk f (suc n) s h =
+  rw (let e : 8 * suc n ≡ 8 + 8 * n = omega in e, svm.sBPF.Words.rd-split 8 (8 * n) stk (8 * s), f.1 s omega,
+      let e2 : 8 * s + 8 ≡ 8 * suc s = omega in e2, rd-locals X L stk f n (suc s) omega) refl
+
+-- ---- a 32-byte result is four words
+pub radix-words : (h : ℕ) → h < 2 ^ 256 → h ≡ w0 h + K64 * (w1 h + K64 * (w2 h + K64 * w3 h))
+radix-words h lt = omega
+
+pub wr32-set4 : (stk : List ℕ) (d h : ℕ) → h < 2 ^ 256
+  → wr 32 stk (8 * d) h ≡ wr 8 (wr 8 (wr 8 (wr 8 stk (8 * d) (w0 h)) (8 * (d + 1)) (w1 h)) (8 * (d + 2)) (w2 h)) (8 * (d + 3)) (w3 h)
+wr32-set4 stk d h lt =
+  ap (wr 32 stk (8 * d)) (radix-words h lt)
+  ∙ svm.sBPF.Words.wr32-words stk (8 * d) (w0 h) (w1 h) (w2 h) (w3 h) omega omega omega
+  ∙ rw (let e1 : 8 * d + 8 ≡ 8 * (d + 1) = omega in e1, let e2 : 8 * d + 16 ≡ 8 * (d + 2) = omega in e2,
+        let e3 : 8 * d + 24 ≡ 8 * (d + 3) = omega in e3) refl
+
+-- writing a 256-bit value over locals d..d+3 is `set4`
+pub rep-set4 : (X : Ctx) (db : Db) (L : Loc) (s : St) (p d h : ℕ) → d + 4 ≤ 192 → h < 2 ^ 256 → Rep X db L s
+  → Rep X db (set4 L d h) (record s { pc = p; mem = record s.mem { stack = wr 32 s.mem.stack (8 * d) h } })
+rep-set4 X db L s p d h dl hl r =
+  let r1 = rep-loc X db L s p d (w0 h) omega omega r in
+  let s1 = record s { pc = p; mem = record s.mem { stack = wr 8 s.mem.stack (8 * d) (w0 h) } } in
+  let L1 = setL L d (w0 h) in
+  let r2 = rep-loc X db L1 s1 p (d + 1) (w1 h) omega omega r1 in
+  let s2 = record s1 { pc = p; mem = record s1.mem { stack = wr 8 s1.mem.stack (8 * (d + 1)) (w1 h) } } in
+  let L2 = setL L1 (d + 1) (w1 h) in
+  let r3 = rep-loc X db L2 s2 p (d + 2) (w2 h) omega omega r2 in
+  let s3 = record s2 { pc = p; mem = record s2.mem { stack = wr 8 s2.mem.stack (8 * (d + 2)) (w2 h) } } in
+  let L3 = setL L2 (d + 2) (w2 h) in
+  let r4 = rep-loc X db L3 s3 p (d + 3) (w3 h) omega omega r3 in
+  rw (wr32-set4 s.mem.stack d h hl) r4
+
+-- ---- a store of an immediate below 2^31 into the frame (svm-antt's `stimm-frame` stores 0 only)
+pub sti-frame : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (s : St) (b i : ℕ) → b + 8 ≤ 4096 → i < 2147483648 → Rep X db L s
+  → svm.sBPF.Isa.exec C s (st 8 10 (61440 + b) i) ≡ record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack b i } }
+sti-frame X C db L s b i lt il h =
+  svm.sBPF.Hoare.exec-st C s 8 10 (61440 + b) i _
+    (rw (h.2, svm.sBPF.Hoare.frame-addr b omega, sext32-small i il) (svm.sBPF.Hoare.store-stack C s.mem 8 b i (rw h.4.0 omega) omega))
+
+pub spec-sti : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (o b i : ℕ) (P Q R : St → Type 0) → b + 8 ≤ 4096 → i < 2147483648
+  → In C o [ st 8 10 (61440 + b) i ]
+  → ((s : St) → P s → Rep X db L s × Q (record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack b i } }))
+  → Spec C o [ st 8 10 (61440 + b) i ] P Q R
+unfolding svm.sBPF.Isa.fetch
+spec-sti X C db L o b i P Q R lt il h k =
+  spec-one C o [ st 8 10 (61440 + b) i ] (st 8 10 (61440 + b) i) _ _ _ h omega refl (λ s e p.
+    let q = k s p in let ex = sti-frame X C db L s b i lt il q.0 in (q.0.0, rw ex (ap suc e ∙ omega), rw ex q.1))
+
+-- r10 - (4096 - b) is the VM address of frame byte b
+pub sub-top : (b : ℕ) → b < 4096 → svm.sBPF.Isa.alu asub TOP (svm.sBPF.Isa.sext32 (4096 - b)) ≡ std.Option.some (MS + b)
+sub-top b lt = rw (sext32-small (4096 - b) omega) (alu-sub-le TOP (4096 - b) omega omega ∙ ap std.Option.some omega)
+
+-- ==== THE SHA BLOCK ====
+-- run from a state representing (db, L), the 10 instructions of `sha d s n` reach their end in a
+-- state representing (db, set4 L d (SHA-256 of locals s..s+n-1)); they never fail
+pub cp-sha : (S : Sha) (X : Ctx) (C : Cfg) (d s n o : ℕ) → HostSha S C → wfC (sha d s n) ≡ true → In C o (cpc (sha d s n))
+  → (db : Db) (L : Loc) → Spec C o (cpc (sha d s n)) (Rep X db L) (PostC S X (sha d s n) db L) (FailC S X (sha d s n) db L)
+unfolding cpc wfC setR execC
+cp-sha S X C d s n o hs wf h db L =
+  let SC = SCRB in
+  let dl : d + 4 < 193 = lt-of (and-l wf) in
+  let sl : s + n ≤ 192 = leb-t (and-r wf) in
+  let H = hashL S L s n in
+  let c0 : List Insn = [ alu64 amov 1 (reg 10) ] in
+  let c1 : List Insn = [ alu64 asub 1 (imm (4096 - SC)) ] in
+  let c2 : List Insn = [ alu64 amov 2 (reg 10) ] in
+  let c3 : List Insn = [ alu64 asub 2 (imm (4096 - 8 * s)) ] in
+  let c4 : List Insn = [ stx 8 10 2 (61440 + SC) ] in
+  let c5 : List Insn = [ st 8 10 (61440 + (SC + 8)) (8 * n) ] in
+  let c6 : List Insn = [ alu64 amov 2 (imm 1) ] in
+  let c7 : List Insn = [ alu64 amov 3 (reg 10) ] in
+  let c8 : List Insn = [ alu64 asub 3 (imm (4096 - 8 * d)) ] in
+  let c9 : List Insn = [ syscall H_SHA256 ] in
+  let r8 : List Insn = c8 ++ c9 in let r7 : List Insn = c7 ++ r8 in let r6 : List Insn = c6 ++ r7 in
+  let r5 : List Insn = c5 ++ r6 in let r4 : List Insn = c4 ++ r5 in let r3 : List Insn = c3 ++ r4 in
+  let r2 : List Insn = c2 ++ r3 in let r1 : List Insn = c1 ++ r2 in
+  let o1 = o + 1 in let o2 = o1 + 1 in let o3 = o2 + 1 in let o4 = o3 + 1 in let o5 = o4 + 1 in
+  let o6 = o5 + 1 in let o7 = o6 + 1 in let o8 = o7 + 1 in let o9 = o8 + 1 in
+  let h1 = in-r C o c0 r1 h in let h2 = in-r C o1 c1 r2 h1 in let h3 = in-r C o2 c2 r3 h2 in
+  let h4 = in-r C o3 c3 r4 h3 in let h5 = in-r C o4 c4 r5 h4 in let h6 = in-r C o5 c5 r6 h5 in
+  let h7 = in-r C o6 c6 r7 h6 in let h8 = in-r C o7 c7 r8 h7 in let h9 = in-r C o8 c8 c9 h8 in
+  -- the facts gathered, one per instruction
+  let P1 : St → Type 0 = λ t. Rep X db L t × (t.regs 1 ≡ TOP) in
+  let P2 : St → Type 0 = λ t. Rep X db L t × (t.regs 1 ≡ MS + SC) in
+  let P3 : St → Type 0 = λ t. Rep X db L t × (t.regs 1 ≡ MS + SC) × (t.regs 2 ≡ TOP) in
+  let P4 : St → Type 0 = λ t. Rep X db L t × (t.regs 1 ≡ MS + SC) × (t.regs 2 ≡ MS + 8 * s) in
+  let P5 : St → Type 0 = λ t. Rep X db L t × (t.regs 1 ≡ MS + SC) × (rd 8 t.mem.stack SC ≡ MS + 8 * s) in
+  let P6 : St → Type 0 = λ t. Rep X db L t × (t.regs 1 ≡ MS + SC) × (rd 8 t.mem.stack SC ≡ MS + 8 * s) × (rd 8 t.mem.stack (SC + 8) ≡ 8 * n) in
+  let P7 : St → Type 0 = λ t. Rep X db L t × (t.regs 1 ≡ MS + SC) × (rd 8 t.mem.stack SC ≡ MS + 8 * s) × (rd 8 t.mem.stack (SC + 8) ≡ 8 * n)
+    × (t.regs 2 ≡ 1) in
+  let P8 : St → Type 0 = λ t. Rep X db L t × (t.regs 1 ≡ MS + SC) × (rd 8 t.mem.stack SC ≡ MS + 8 * s) × (rd 8 t.mem.stack (SC + 8) ≡ 8 * n)
+    × (t.regs 2 ≡ 1) × (t.regs 3 ≡ TOP) in
+  let P9 : St → Type 0 = λ t. Rep X db L t × (t.regs 1 ≡ MS + SC) × (rd 8 t.mem.stack SC ≡ MS + 8 * s) × (rd 8 t.mem.stack (SC + 8) ≡ 8 * n)
+    × (t.regs 2 ≡ 1) × (t.regs 3 ≡ MS + 8 * d) in
+  spec-seq C o c0 r1 _ P1 _ _
+    (spec-alu C o amov 1 (reg 10) _ _ _ (in-l C o c0 r1 h) (λ t z.
+       (z.0, TOP, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw z.2 refl,
+        (rep-reg X db L t (suc t.pc) 1 TOP (λ q. absurd omega) z, refl))))
+  (spec-seq C o1 c1 r2 _ P2 _ _
+    (spec-alu C o1 asub 1 (imm (4096 - SC)) _ _ _ (in-l C o1 c1 r2 h1) (λ t z.
+       (z.0.0, MS + SC, unfold svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in rw z.1 (alu-sub-le TOP (4096 - SC) omega omega),
+        (rep-reg X db L t (suc t.pc) 1 (MS + SC) (λ q. absurd omega) z.0, refl))))
+  (spec-seq C o2 c2 r3 _ P3 _ _
+    (spec-alu C o2 amov 2 (reg 10) _ _ _ (in-l C o2 c2 r3 h2) (λ t z.
+       (z.0.0, TOP, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw z.0.2 refl,
+        (rep-reg X db L t (suc t.pc) 2 TOP (λ q. absurd omega) z.0, z.1, refl))))
+  (spec-seq C o3 c3 r4 _ P4 _ _
+    (spec-alu C o3 asub 2 (imm (4096 - 8 * s)) _ _ _ (in-l C o3 c3 r4 h3) (λ t z.
+       (z.0.0, MS + 8 * s, unfold svm.sBPF.Isa.operand in rw z.2 (sub-top (8 * s) omega),
+        (rep-reg X db L t (suc t.pc) 2 (MS + 8 * s) (λ q. absurd omega) z.0, z.1, refl))))
+  (spec-seq C o4 c4 r5 _ P5 _ _
+    (spec-stf X C db L o4 2 SC _ _ _ omega (in-l C o4 c4 r5 h4) (λ t z.
+       (z.0,
+        ((z.0.0, z.0.1, z.0.2, z.0.3, svm.sBPF.Sim.frm-wr X L t.mem.stack 8 SC (t.regs 2) (inr omega) z.0.4, z.0.5, z.0.6), z.1,
+         svm.Bytes.rd-wr_same 8 t.mem.stack SC (t.regs 2) (rw z.0.4.0 omega) (rw z.2 omega) ∙ z.2))))
+  (spec-seq C o5 c5 r6 _ P6 _ _
+    (spec-sti X C db L o5 (SC + 8) (8 * n) _ _ _ omega omega (in-l C o5 c5 r6 h5) (λ t z.
+       (z.0,
+        ((z.0.0, z.0.1, z.0.2, z.0.3, svm.sBPF.Sim.frm-wr X L t.mem.stack 8 (SC + 8) (8 * n) (inr omega) z.0.4, z.0.5, z.0.6), z.1,
+         svm.Bytes.rd-wr_other 8 8 t.mem.stack (SC + 8) (8 * n) SC (inl omega) ∙ z.2,
+         svm.Bytes.rd-wr_same 8 t.mem.stack (SC + 8) (8 * n) (rw z.0.4.0 omega) omega))))
+  (spec-seq C o6 c6 r7 _ P7 _ _
+    (spec-alu C o6 amov 2 (imm 1) _ _ _ (in-l C o6 c6 r7 h6) (λ t z.
+       (z.0.0, 1, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in refl,
+        (rep-reg X db L t (suc t.pc) 2 1 (λ q. absurd omega) z.0, z.1, z.2, z.3, refl))))
+  (spec-seq C o7 c7 r8 _ P8 _ _
+    (spec-alu C o7 amov 3 (reg 10) _ _ _ (in-l C o7 c7 r8 h7) (λ t z.
+       (z.0.0, TOP, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw z.0.2 refl,
+        (rep-reg X db L t (suc t.pc) 3 TOP (λ q. absurd omega) z.0, z.1, z.2, z.3, z.4, refl))))
+  (spec-seq C o8 c8 c9 _ P9 _ _
+    (spec-alu C o8 asub 3 (imm (4096 - 8 * d)) _ _ _ (in-l C o8 c8 c9 h8) (λ t z.
+       (z.0.0, MS + 8 * d, unfold svm.sBPF.Isa.operand in rw z.5 (sub-top (8 * d) omega),
+        (rep-reg X db L t (suc t.pc) 3 (MS + 8 * d) (λ q. absurd omega) z.0, z.1, z.2, z.3, z.4, refl))))
+    (spec-sys C o9 H_SHA256 _ _ _ h9 (λ t z.
+       let rp : Rep X db L t = z.0 in
+       let Hm : ℕ = S.h (le (8 * n) (rd (8 * n) t.mem.stack (8 * s))) in
+       let hostEq = hs t.regs t.mem (8 * s) (8 * n) (8 * d) z.1 z.4 z.5 rp.4.0 z.2 z.3 omega omega in
+       let t0 = record t { pc = suc t.pc; regs = setR t.regs 0 0 } in
+       let rp0 : Rep X db L t0 = rep-reg X db L t (suc t.pc) 0 0 (λ q. absurd omega) rp in
+       let rpH = rep-set4 X db L t0 (suc t.pc) d Hm omega (S.lt _) rp0 in
+       let ev : rd (8 * n) t.mem.stack (8 * s) ≡ vals L s n = rd-locals X L t.mem.stack rp.4 n s sl in
+       (rp.0, 0, record t.mem { stack = wr 32 t.mem.stack (8 * d) Hm }, hostEq,
+        ((db, set4 L d H), refl,
+         std.Path.subst (λ v. Rep X db (set4 L d (S.h (le (8 * n) v)))
+             (record t { pc = suc t.pc; regs = setR t.regs 0 0; mem = record t.mem { stack = wr 32 t.mem.stack (8 * d) Hm } }))
+           ev rpH))))))))))))

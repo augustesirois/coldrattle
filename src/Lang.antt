@@ -1,0 +1,113 @@
+-- CProg: svm-antt's handler language `Prog`, plus one statement it lacks, a SHA-256 hash.
+--
+-- svm-antt (aeyakovenko/svm-antt) proves its compiler `compile : Prog → List Insn` correct once,
+-- for every well-formed Prog (`svm.sBPF.Prologue.compile-ok`). Prog has no hash statement, and a
+-- hash-based signature needs one inside loops. CProg reuses Prog unchanged for everything else:
+--   * `prim p` is any Prog statement, compiled by svm-antt's own `cp` and proved by its `cp-ok`;
+--   * `cseq`, `cite`, `cloop` are Prog's seq / ite / loop again, now over CProg bodies, compiled to
+--     the same instruction shapes as svm-antt's (so its loop lemmas `lp-head`, `lp-tail` apply);
+--   * `sha d s n` hashes the 8n bytes of locals s .. s+n-1 (little-endian words) with the
+--     `sol_sha256` syscall and stores the 32-byte result in locals d .. d+3.
+-- The hash is a parameter `S : svm.Runtime.Pda.Sha` (the same abstract SHA-256 svm-antt uses for
+-- program-derived addresses). Nothing here assumes anything about it but `S.h a < 2^256`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from svm.Bytes use le
+from svm.Account use Res, ok, err, bind
+from svm.Runtime.Pda use Sha
+from svm.sBPF.Isa use Insn, alu64, amov, asub, reg, imm, stx, st, ldx, jmp, ja, jeq, jge, syscall
+from svm.sBPF.Prog use Val, Prog, Env, Loc, PS, ev, exec, setL, iterL
+from svm.sBPF.Compile use cp, cv, SCRB
+from svm.sBPF.CorrectP use wfP, assigns, lpT
+from svm.sBPF.Correct use wfV
+
+-- the static-syscall hash of `sol_sha256` (murmur3-32 of the name, SIMD-0178), as svm-antt's
+-- `svm.Runtime.sBPFHost.H_SHA256`
+abbrev pub H_SHA256 : ℕ
+H_SHA256 = 301243782
+
+abbrev pub K64 : ℕ
+K64 = 18446744073709551616
+
+pub data CProg : Type 0 where
+  prim : Prog → CProg
+  cseq : CProg → CProg → CProg
+  cite : Val → CProg → CProg → CProg       -- v ≠ 0 ? p : q
+  cloop : ℕ → ℕ → CProg → CProg            -- cloop n k body: k := 0; while k < n { body; k := k + 1 }
+  sha : ℕ → ℕ → ℕ → CProg                  -- sha d s n: locals d..d+3 := SHA-256 of locals s..s+n-1
+
+-- the number whose 8n little-endian bytes are locals s .. s+n-1 (local s first)
+unfoldable pub vals : Loc → ℕ → ℕ → ℕ
+vals L s zero = 0
+vals L s (suc n) = L s + K64 * vals L (suc s) n
+
+-- the four little-endian words of a 256-bit value
+abbrev pub w0 : ℕ → ℕ
+w0 h = h % K64
+abbrev pub w1 : ℕ → ℕ
+w1 h = h / K64 % K64
+abbrev pub w2 : ℕ → ℕ
+w2 h = h / K64 / K64 % K64
+abbrev pub w3 : ℕ → ℕ
+w3 h = h / K64 / K64 / K64 % K64
+
+-- locals d .. d+3 := the words of h
+abbrev pub set4 : Loc → ℕ → ℕ → Loc
+set4 L d h = setL (setL (setL (setL L d (w0 h)) (d + 1) (w1 h)) (d + 2) (w2 h)) (d + 3) (w3 h)
+
+-- the hash of the 8n bytes of locals s .. s+n-1
+abbrev pub hashL : Sha → Loc → ℕ → ℕ → ℕ
+hashL S L s n = S.h (le (8 * n) (vals L s n))
+
+unfoldable pub execC : Sha → Env → CProg → PS → Res PS
+execC S e (prim p) s = exec e p s
+execC S e (cseq p q) s = bind (execC S e p s) (λ t. execC S e q t)
+execC S e (cite v p q) s = bind (ev e s.0 s.1 v) (λ x. cond (eqb x 0) (execC S e q s) (execC S e p s))
+execC S e (cloop n k b) s = iterL (λ t. execC S e b t) n k n (s.0, setL s.1 k 0)
+execC S e (sha d src n) s = ok (s.0, set4 s.1 d (hashL S s.1 src n))
+
+-- the result on (ix, db): locals start at 0
+unfoldable pub runC : Sha → Env → CProg → svm.Account.Db → Res svm.Account.Db
+runC S e p db = bind (execC S e p (db, λ j. 0)) (λ s. ok s.0)
+
+-- ---- the compiler
+-- sol_sha256(vals = frame scratch, 1 slice, result = local d); the one slice (addr, len) is
+-- written at the frame's scratch area SCRB (svm-antt's syscall buffer), 8-aligned as Agave requires
+abbrev pub shaCode : ℕ → ℕ → ℕ → List Insn
+shaCode d s n =
+  [ alu64 amov 1 (reg 10), alu64 asub 1 (imm (4096 - SCRB))
+  , alu64 amov 2 (reg 10), alu64 asub 2 (imm (4096 - 8 * s))
+  , stx 8 10 2 (61440 + SCRB), st 8 10 (61440 + (SCRB + 8)) (8 * n)
+  , alu64 amov 2 (imm 1)
+  , alu64 amov 3 (reg 10), alu64 asub 3 (imm (4096 - 8 * d))
+  , syscall H_SHA256 ]
+
+unfoldable pub cpc : CProg → List Insn
+cpc (prim p) = cp p
+cpc (cseq p q) = cpc p ++ cpc q
+cpc (cite v p q) = cv v 0 ++ (jmp jeq 1 (imm 0) (suc (length (cpc p))) ∷ (cpc p ++ (ja (length (cpc q)) ∷ cpc q)))
+cpc (cloop n k b) = [ st 8 10 (61440 + 8 * k) 0, ldx 8 1 10 (61440 + 8 * k), jmp jge 1 (imm n) (length (cpc b) + 4) ]
+  ++ (cpc b ++ lpT k (length (cpc b)))
+cpc (sha d s n) = shaCode d s n
+
+-- the whole program: svm-antt's prologue (the account walk), the body, `return 0`
+unfoldable pub compileC : CProg → List Insn
+compileC p = svm.sBPF.Compile.prologue ++ (cpc p ++ [ alu64 amov 0 (imm 0), svm.sBPF.Isa.exit ])
+
+-- ---- well-formedness (decidable; `refl` on a concrete program)
+unfoldable pub assignsC : CProg → ℕ → Bool
+assignsC (prim p) k = assigns p k
+assignsC (cseq p q) k = assignsC p k || assignsC q k
+assignsC (cite v p q) k = assignsC p k || assignsC q k
+assignsC (cloop n j b) k = eqb j k || assignsC b k
+assignsC (sha d s n) k = leb d k && ltb k (d + 4)
+
+unfoldable pub wfC : CProg → Bool
+wfC (prim p) = wfP p
+wfC (cseq p q) = wfC p && wfC q
+wfC (cite v p q) = wfV v 0 && (ltb (suc (length (cpc p))) 32768 && (ltb (length (cpc q)) 32768 && (wfC p && wfC q)))
+wfC (cloop n k b) = ltb n 2147483648 && (ltb k 192 && (not (assignsC b k) && (ltb (length (cpc b) + 6) 32768 && wfC b)))
+wfC (sha d s n) = ltb (d + 4) 193 && leb (s + n) 192
