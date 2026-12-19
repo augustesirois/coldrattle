@@ -1,0 +1,121 @@
+-- THE VAULT RULES. What any successful run of the vault program implies, and what it does.
+-- `runC S e vault db` is the program's result on the accounts db (cold.Lang); cold.Cert ties it to
+-- the sBPF bytes.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-false_iff
+from std.Bool use Bool, true, false, cond, not
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr, rd-wr_other, rd-wr_same, rd-lt, length-wr
+from svm.Account use Db, Res, ok, err, bind, bind-ok, key, nAccs, ixLen, fld, put, upd, isSigner, isWritable, eqb-refl, outcome
+from svm.sBPF.Isa use wsub, wadd
+from svm.sBPF.Prog use Env, Loc, PS, setL, binop, b2n
+from cold.Lang use CProg, execC, runC, K64
+from cold.Vault use vault, initP, spendP, checksP, msgP, verifyP, effectsP, MAGIC, RENT, UMAX
+from cold.Wots use wotsOk, wotsPk, msg, K256
+from cold.Fold use sgOf
+from cold.Inv use ok-inj, err-ok, seqs-ok, gstep, nil-ok, pstep2, cite-ok, ev-bin, ev-lit, ev-ixd, ev-ixlen, ev-nacc,
+  ev-signer, ev-writable, ev-keq, ev-dlen, ev-dat, kref-owner, kref-prog, kref-ixd, ceq-t, cle-t, b2n-nz, wfld-ok, wkey-ok
+from cold.Spend use gcmp, Checks, checks-ok, Spent, SpendOk, spend-ok, setLam
+
+-- ==== INIT ====
+abbrev pub Inited : Env → Db → Db
+Inited e db = put 32 (put 8 (put 8 db (key e.ix 0) 0 MAGIC) (key e.ix 0) 8 0) (key e.ix 0) 16 (rd 32 e.ix.ixd 1)
+
+abbrev pub InitOk : Env → Db → Db → Type 0
+InitOk e db db' = (ixLen e.ix ≡ 33) × (1 ≤ nAccs e.ix)
+  × (isSigner e.ix 0 ≡ true) × (isWritable e.ix 0 ≡ true)
+  × ((db (key e.ix 0)).owner ≡ e.ix.prog)
+  × (native.List.length (db (key e.ix 0)).bytes ≡ 48)
+  × (fld 8 db (key e.ix 0) 0 ≡ 0)
+  × (db' ≡ Inited e db)
+
+pub init-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (L : Loc) (r : PS) → execC S e initP (db, L) ≡ ok r → InitOk e db r.0
+init-ok S e db L r h =
+  let g1 = gstep S e _ _ _ _ _ h in
+  let c1 = gcmp e db L _ _ _ g1.0 g1.1 g1.2 in
+  let f1 : ixLen e.ix ≡ 33 = sym (ev-ixlen e db L c1.0 c1.2) ∙ ceq-t _ _ c1.4 ∙ ev-lit e db L _ c1.1 c1.3 in
+  let g2 = gstep S e _ _ _ _ _ g1.3 in
+  let c2 = gcmp e db L _ _ _ g2.0 g2.1 g2.2 in
+  let f2 : 1 ≤ nAccs e.ix = rw (← ev-lit e db L _ c2.0 c2.2, ← ev-nacc e db L c2.1 c2.3) (cle-t _ _ c2.4) in
+  let g3 = gstep S e _ _ _ _ _ g2.3 in
+  let q3 : eqb (b2n (isSigner e.ix 0)) 0 ≡ false = rw (← (ev-signer e db L 0 g3.0 g3.1).1) g3.2 in
+  let g4 = gstep S e _ _ _ _ _ g3.3 in
+  let q4 : eqb (b2n (isWritable e.ix 0)) 0 ≡ false = rw (← (ev-writable e db L 0 g4.0 g4.1).1) g4.2 in
+  let g5 = gstep S e _ _ _ _ _ g4.3 in
+  let k5 = ev-keq e db L _ _ g5.0 g5.1 in
+  let f5 : (db (key e.ix 0)).owner ≡ e.ix.prog =
+    let q : eqb (b2n (eqb k5.0 k5.1)) 0 ≡ false = rw (← k5.4) g5.2 in
+    sym (kref-owner e db 0 k5.0 k5.2).1 ∙ (native.Bool.eqb-eq-true_iff _ _).0 (b2n-nz _ q) ∙ kref-prog e db k5.1 k5.3 in
+  let g6 = gstep S e _ _ _ _ _ g5.3 in
+  let c6 = gcmp e db L _ _ _ g6.0 g6.1 g6.2 in
+  let f6 : native.List.length (db (key e.ix 0)).bytes ≡ 48 = sym (ev-dlen e db L 0 c6.0 c6.2).1 ∙ ceq-t _ _ c6.4 ∙ ev-lit e db L _ c6.1 c6.3 in
+  let g7 = gstep S e _ _ _ _ _ g6.3 in
+  let c7 = gcmp e db L _ _ _ g7.0 g7.1 g7.2 in
+  let f7 : fld 8 db (key e.ix 0) 0 ≡ 0 = sym (ev-dat e db L 0 8 0 c7.0 c7.2).2 ∙ ceq-t _ _ c7.4 ∙ ev-lit e db L _ c7.1 c7.3 in
+  let d1 = put 8 db (key e.ix 0) 0 MAGIC in
+  let h1 = pstep2 S e _ _ _ r g7.3 (d1, L) (λ t ht.
+    let w = wfld-ok S e 0 8 0 _ _ t ht in w.2 ∙ ap (λ v. (put 8 db (key e.ix 0) 0 v, L)) (ev-lit e db L _ w.0 w.1)) in
+  let d2 = put 8 d1 (key e.ix 0) 8 0 in
+  let h2 = pstep2 S e _ _ _ r h1 (d2, L) (λ t ht.
+    let w = wfld-ok S e 0 8 8 _ _ t ht in w.2 ∙ ap (λ v. (put 8 d1 (key e.ix 0) 8 v, L)) (ev-lit e d1 L _ w.0 w.1)) in
+  let h3 = pstep2 S e _ _ _ r h2 (Inited e db, L) (λ t ht.
+    let w = wkey-ok S e 0 16 _ _ t ht in w.2 ∙ ap (λ v. (put 32 d2 (key e.ix 0) 16 v, L)) (kref-ixd e d2 1 w.0 w.1).1) in
+  (f1, f2, b2n-nz _ q3, b2n-nz _ q4, f5, f6, f7, ap (λ u. u.0) (nil-ok S e _ r h3))
+
+-- ==== THE TWO INSTRUCTIONS ====
+pub csplit : (b : Bool) (p q : Res PS) (t : PS) → cond b q p ≡ ok t → ((b ≡ false) × (p ≡ ok t)) ⊎ ((b ≡ true) × (q ≡ ok t))
+csplit true p q t h = inr (refl, h)
+csplit false p q t h = inl (refl, h)
+
+abbrev pub KeysOk : Env → Type 0
+KeysOk e = (i : ℕ) → i < nAccs e.ix → key e.ix i < K256
+
+abbrev pub tag : Env → ℕ
+tag e = rd 1 e.ix.ixd 0
+
+abbrev pub Outcome : svm.Runtime.Pda.Sha → Env → Db → Db → Type 0
+Outcome S e db db' = ((tag e ≡ 0) × InitOk e db db') ⊎ ((tag e ≡ 1) × SpendOk S e db db')
+
+pub vault-run : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (L : Loc) (r : PS) → KeysOk e
+  → execC S e vault (db, L) ≡ ok r → Outcome S e db r.0
+unfolding vault
+vault-run S e db L r ks h =
+  let g = gstep S e _ _ _ _ _ h in
+  let a = seqs-ok S e _ [] _ r g.3 in
+  let rq : r.0 ≡ a.0.0 = ap (λ u. u.0) (nil-ok S e _ r a.2) in
+  let c = cite-ok S e _ _ _ _ a.0 a.1 in
+  let i = ev-bin e db L _ _ _ c.0 c.1 in
+  let ty : i.0 ≡ tag e = (ev-ixd e db L 1 0 i.0 i.2).1 in
+  let z0 : i.1 ≡ 0 = ev-lit e db L _ i.1 i.3 in
+  go (csplit (eqb c.0 0) _ _ a.0 c.2)
+  where
+    go : ((eqb c.0 0 ≡ false) × (execC S e initP (db, L) ≡ ok a.0)) ⊎ ((eqb c.0 0 ≡ true) × (execC S e _ (db, L) ≡ ok a.0))
+      → Outcome S e db r.0
+    go (inl x) =
+      let q : eqb (binop svm.sBPF.Prog.ceq i.0 i.1) 0 ≡ false = rw (← i.4) x.0 in
+      inl (sym ty ∙ ceq-t _ _ q ∙ z0, std.Path.subst (λ d. InitOk e db d) (sym rq) (init-ok S e db L a.0 x.1))
+    go (inr x) =
+      let c2 = cite-ok S e _ _ _ _ a.0 x.1 in
+      let i2 = ev-bin e db L _ _ _ c2.0 c2.1 in
+      let ty2 : i2.0 ≡ tag e = (ev-ixd e db L 1 0 i2.0 i2.2).1 in
+      let z1 : i2.1 ≡ 1 = ev-lit e db L _ i2.1 i2.3 in
+      go2 (csplit (eqb c2.0 0) _ _ a.0 c2.2)
+      where
+        go2 : ((eqb c2.0 0 ≡ false) × (execC S e spendP (db, L) ≡ ok a.0)) ⊎ ((eqb c2.0 0 ≡ true) × (execC S e _ (db, L) ≡ ok a.0))
+          → Outcome S e db r.0
+        go2 (inl y) =
+          let q : eqb (binop svm.sBPF.Prog.ceq i2.0 i2.1) 0 ≡ false = rw (← i2.4) y.0 in
+          let a1 = seqs-ok S e checksP (msgP ∷ verifyP ∷ effectsP ∷ []) _ a.0 y.1 in
+          let n2 = (checks-ok S e db L a1.0 a1.1).0.1 in
+          inr (sym ty2 ∙ ceq-t _ _ q ∙ z1,
+               std.Path.subst (λ d. SpendOk S e db d) (sym rq) (spend-ok S e db L a.0 (ks 0 (omega n2)) (ks 1 (omega n2)) y.1))
+        go2 (inr y) = err-ok _ _ y.1 _
+
+-- the program's result: a success is an init or a spend, as above
+pub vault-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e vault db ≡ ok db' → Outcome S e db db'
+unfolding runC
+vault-ok S e db db' ks h =
+  let b = bind-ok (execC S e vault (db, λ j. 0)) (λ s. ok s.0) db' h in
+  std.Path.subst (λ d. Outcome S e db d) (ok-inj _ _ b.2) (vault-run S e db (λ j. 0) b.0 ks b.1)

@@ -11,3 +11,4 @@ pub mod Verify
 pub mod Inv
 pub mod Spend
 pub mod Fold
+pub mod Rules
