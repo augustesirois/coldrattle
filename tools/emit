@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""emit OUT.so: evaluate `coldElf` (src/Elf.antt, svm-antt's ELF writer applied to the compiled
+vault) with `antt nf` and write the bytes. The checker is $ANTT, else `antt` on PATH.
+Adapted from svm-antt's tools/sbpf/emit (Anatoly Yakovenko, Apache-2.0). Run from the repository root."""
+import hashlib, os, subprocess, sys
+
+out = os.path.abspath(sys.argv[1])
+antt = os.environ.get("ANTT", "antt")
+r = subprocess.run([antt, "nf", "--whole", "src/Elf.antt", "coldElf"], capture_output=True, text=True)
+if r.returncode != 0:
+    sys.exit(f"antt nf failed ({r.returncode}):\n{r.stderr[-4000:]}{r.stdout[-4000:]}")
+toks = r.stdout.replace("\n", " ").split("∷")
+if toks[-1].strip() != "[]":
+    sys.exit(f"coldElf is not a closed list of numbers: ...{r.stdout[-300:]}")
+data = bytes(int(t) for t in toks[:-1])
+with open(out, "wb") as f:
+    f.write(data)
+print(f"{os.path.basename(out)}: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}")
