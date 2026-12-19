@@ -176,3 +176,83 @@ unfolding kref fits
 kref-ixd e db o y h =
   let c = cond-ok (leb (o + 32) (ixLen e.ix)) (ok (rd 32 e.ix.ixd o)) _ y h in
   ((native.Bool.leb-eq-true_iff (o + 32) (ixLen e.ix)).0 c.0, sym (ok-inj _ _ c.1))
+
+-- ---- comparisons that came out nonzero
+pub ceq-t : (y z : ℕ) → eqb (binop svm.sBPF.Prog.ceq y z) 0 ≡ false → y ≡ z
+unfolding binop
+ceq-t y z h = (native.Bool.eqb-eq-true_iff y z).0 (b2n-nz (eqb y z) h)
+
+pub cne-t : (y z : ℕ) → eqb (binop svm.sBPF.Prog.cne y z) 0 ≡ false → (y ≡ z) → (x : Type 0) → x
+unfolding binop
+cne-t y z h q x = absurd (let t = b2n-nz (not (eqb y z)) h in let t2 = rw (q, svm.Account.eqb-refl z) at t in cc)
+
+pub cle-t : (y z : ℕ) → eqb (binop svm.sBPF.Prog.cle y z) 0 ≡ false → y ≤ z
+unfolding binop
+cle-t y z h = (native.Bool.leb-eq-true_iff y z).0 (b2n-nz (leb y z) h)
+
+pub b2n-z : (b : Bool) → b2n b ≡ 0 → b ≡ false
+unfolding b2n
+b2n-z true h = absurd cc
+b2n-z false h = refl
+
+-- ---- writes
+pub withDb-inv : (l : Loc) (r : Res Db) (t : PS) → svm.sBPF.Prog.withDb l r ≡ ok t → (d : Db) × (r ≡ ok d) × (t ≡ (d, l))
+unfolding svm.sBPF.Prog.withDb
+withDb-inv l (ok d) t h = (d, refl, sym (ok-inj _ _ h))
+withDb-inv l (err c) t h = err-ok c t h _
+
+pub wdata-inv : (e : Env) (db : Db) (i w o x : ℕ) (d : Db) → svm.sBPF.Prog.wdata e db i w o x ≡ ok d
+  → d ≡ svm.Account.put w db (key e.ix i) o x
+unfolding svm.sBPF.Prog.wdata
+wdata-inv e db i w o x d h =
+  let b = bind-ok (accChk e.ix i) (λ k. cond (svm.sBPF.Prog.canChange e db i k)
+            (cond (fits o w (native.List.length (db k).bytes)) (ok (svm.Account.put w db k o x)) (err svm.sBPF.Prog.E_SMALL)) (err svm.sBPF.Prog.E_IMMUTABLE)) d h in
+  let a = accChk-ok e i b.0 b.1 in
+  let c1 = cond-ok _ _ _ d b.2 in
+  let c2 = cond-ok _ _ _ d c1.1 in
+  rw (← a.1) (sym (ok-inj _ _ c2.1))
+
+pub wfld-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (i w o : ℕ) (v : Val) (s t : PS) → execC S e (prim (svm.sBPF.Prog.wfld i w (lit o) v)) s ≡ ok t
+  → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x) × (t ≡ (svm.Account.put w s.0 (key e.ix i) o x, s.1))
+unfolding execC svm.sBPF.Prog.exec ev
+wfld-ok S e i w o v s t h =
+  let b = bind-ok (ev e s.0 s.1 v) (λ x. svm.sBPF.Prog.withDb s.1 (svm.sBPF.Prog.wdata e s.0 i w o x)) t h in
+  let d = withDb-inv s.1 _ t b.2 in
+  (b.0, b.1, rw (wdata-inv e s.0 i w o b.0 d.0 d.1) d.2)
+
+pub wkey-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (i o : ℕ) (r : KRef) (s t : PS) → execC S e (prim (svm.sBPF.Prog.wkey i o r)) s ≡ ok t
+  → (y : ℕ) × (kref e s.0 r ≡ ok y) × (t ≡ (svm.Account.put 32 s.0 (key e.ix i) o y, s.1))
+unfolding execC svm.sBPF.Prog.exec
+wkey-ok S e i o r s t h =
+  let b = bind-ok (kref e s.0 r) (λ y. svm.sBPF.Prog.withDb s.1 (svm.sBPF.Prog.wdata e s.0 i 32 o y)) t h in
+  let d = withDb-inv s.1 _ t b.2 in
+  (b.0, b.1, rw (wdata-inv e s.0 i 32 o b.0 d.0 d.1) d.2)
+
+pub wlam-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (i : ℕ) (v : Val) (s t : PS) → execC S e (prim (svm.sBPF.Prog.wlam i v)) s ≡ ok t
+  → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x)
+    × (t ≡ (svm.Account.upd s.0 (key e.ix i) (record (s.0 (key e.ix i)) { lamports = x }), s.1))
+unfolding execC svm.sBPF.Prog.exec
+wlam-ok S e i v s t h =
+  let b = bind-ok (ev e s.0 s.1 v) (λ x. bind (accChk e.ix i) (λ k. ok (svm.Account.upd s.0 k (record (s.0 k) { lamports = x }), s.1))) t h in
+  let c = bind-ok (accChk e.ix i) (λ k. ok (svm.Account.upd s.0 k (record (s.0 k) { lamports = b.0 }), s.1)) t b.2 in
+  let a = accChk-ok e i c.0 c.1 in
+  (b.0, b.1, rw (← a.1) (sym (ok-inj _ _ c.2)))
+
+-- ---- stepping through a list
+pub gstep : (S : svm.Runtime.Pda.Sha) (e : Env) (v : Val) (c : ℕ) (ps : List CProg) (s r : PS) → execC S e (seqs (guard v c ∷ ps)) s ≡ ok r
+  → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x) × (eqb x 0 ≡ false) × (execC S e (seqs ps) s ≡ ok r)
+gstep S e v c ps s r h =
+  let a = seqs-ok S e (guard v c) ps s r h in
+  let g = guard-ok S e v c s a.0 a.1 in
+  (g.0, g.1, g.2, std.Path.subst (λ u. execC S e (seqs ps) u ≡ ok r) g.3 a.2)
+
+pub sstep : (S : svm.Runtime.Pda.Sha) (e : Env) (k : ℕ) (v : Val) (ps : List CProg) (s r : PS) → execC S e (seqs (prim (set k v) ∷ ps)) s ≡ ok r
+  → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x) × (execC S e (seqs ps) (s.0, setL s.1 k x) ≡ ok r)
+sstep S e k v ps s r h =
+  let a = seqs-ok S e (prim (set k v)) ps s r h in
+  let g = set-ok S e k v s a.0 a.1 in
+  (g.0, g.1, std.Path.subst (λ u. execC S e (seqs ps) u ≡ ok r) g.2 a.2)
+
+pub nil-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (s r : PS) → execC S e (seqs []) s ≡ ok r → r ≡ s
+unfolding seqs execC svm.sBPF.Prog.exec
+nil-ok S e s r h = sym (ok-inj _ _ h)
