@@ -19,5 +19,9 @@ solana-keypair = "3"
 solana-message = "4"
 solana-signer = "3"
 solana-transaction = "4"
+# For `crosscheck`: Agave's own serializer writes each run's input region (the versions LiteSVM uses).
+solana-program-runtime = { version = "=4.3.2", features = ["agave-unstable-api"] }
+solana-transaction-context = { version = "=4.3.2", features = ["agave-unstable-api"] }
+solana-rent = "4"
 agave-feature-set = "*"
 solana-compute-budget = "*"

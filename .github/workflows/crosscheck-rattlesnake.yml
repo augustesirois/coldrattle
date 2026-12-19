@@ -14,6 +14,9 @@ env:
   SVM_ANTT_COMMIT: 4011cc5b4ac378bac4e167ef31785d77158c153c
   RATTLESNAKE_COMMIT: e1e64daaab56727fb781c96eefd8a75c8b6f721a
   COLDRATTLE_SHA256: d7336a3f4ef8836594ceeb8c65cec2e9fa9f86a70971b2a7001049f616b9c6e4
+  RUST_FOR_AGAVE_RUN: 1.97.0
+  MUTATED_RUNS: 3000
+  MUTATION_SEED: 20261219
 jobs:
   # rattlesnake's runner, compiled with Rattle's AnTT-only stage 0 (see tools/rattlesnake/build-runner.sh).
   # It takes hours, so the executable is cached by the commits and the script, and an unfinished
@@ -117,3 +120,148 @@ jobs:
           name: rattlesnake-runner
           path: rattlesnake-runner/runner
           if-no-files-found: error
+
+  # The program, built from the proved source as build.yml builds it, and every run's input and
+  # LiteSVM's answer: the 24-step scenario, then seeded mutations of its vault instructions.
+  cases:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: coldrattle
+          persist-credentials: false
+      - name: Check out Rattle (AnTT only) at the pinned commit
+        run: |
+          git init -q rattle-src && cd rattle-src
+          git remote add origin https://github.com/anthropics/rattle.git
+          git sparse-checkout set antt rattle/antt
+          git fetch -q --depth 1 origin "$RATTLE_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$RATTLE_COMMIT"
+      - name: Check out svm-antt at the pinned commit
+        run: |
+          git init -q svm-antt && cd svm-antt
+          git remote add origin https://github.com/aeyakovenko/svm-antt.git
+          git fetch -q --depth 1 origin "$SVM_ANTT_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SVM_ANTT_COMMIT"
+      - name: Cache the AnTT build
+        id: antt
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: rattle-src/antt/target/release
+          key: antt-${{ env.RATTLE_COMMIT }}-${{ runner.os }}-v1
+      - name: Build AnTT
+        if: steps.antt.outputs.cache-hit != 'true'
+        working-directory: rattle-src/antt
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release -p antt -p antt-core
+      - name: Emit the vault ELF from the source and check its sha256
+        working-directory: coldrattle
+        run: |
+          set -o pipefail
+          export ANTT="$GITHUB_WORKSPACE/rattle-src/antt/target/release/antt"
+          export ANTT_CACHE_DIR="$RUNNER_TEMP/antt-cache"
+          mkdir -p "$RUNNER_TEMP/out"
+          python3 tools/emit "$RUNNER_TEMP/out/coldrattle.so"
+          echo "$COLDRATTLE_SHA256  $RUNNER_TEMP/out/coldrattle.so" | sha256sum --check --strict
+      - name: Cache the harness build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            coldrattle/tools/harness/target
+          key: harness-${{ runner.os }}-${{ hashFiles('coldrattle/tools/harness/Cargo.lock', 'coldrattle/tools/harness/src/**') }}
+          restore-keys: harness-${{ runner.os }}-
+      - name: Build the LiteSVM harness
+        working-directory: coldrattle/tools/harness
+        run: |
+          cargo build --release
+          git -C "$GITHUB_WORKSPACE/coldrattle" diff --stat -- tools/harness/Cargo.lock
+      - name: Run the scenario and the mutations in LiteSVM, keeping every input
+        working-directory: coldrattle
+        run: |
+          H=tools/harness/target/release/coldrattle-harness
+          "$H" keys vault alice bob > "$RUNNER_TEMP/keys.json"
+          python3 tools/wots.py scenario "$RUNNER_TEMP/keys.json" > "$RUNNER_TEMP/out/scenario.json"
+          "$H" run "$RUNNER_TEMP/out/scenario.json" "$RUNNER_TEMP/out/coldrattle.so" "$RUNNER_TEMP/out/scenario.md"
+          "$H" crosscheck "$RUNNER_TEMP/out/scenario.json" "$RUNNER_TEMP/out/coldrattle.so" \
+            "$MUTATED_RUNS" "$MUTATION_SEED" "$RUNNER_TEMP/out/cases"
+          ls -l "$RUNNER_TEMP/out" "$RUNNER_TEMP/out/cases"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coldrattle-cases
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  # rattlesnake's agave-run: the same cases on Agave 4.3.2's own interpreter and JIT.
+  agave-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out rattlesnake at the pinned commit
+        run: |
+          git init -q rattlesnake && cd rattlesnake
+          git remote add origin https://github.com/BastianMIllan/rattlesnake.git
+          git fetch -q --depth 1 origin "$RATTLESNAKE_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$RATTLESNAKE_COMMIT"
+      - name: Cache the agave-run build
+        id: cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: agave-run
+          key: agave-run-${{ env.RATTLESNAKE_COMMIT }}-${{ env.RUST_FOR_AGAVE_RUN }}-v1
+      - name: Build agave-run
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: rattlesnake/agave
+        run: |
+          rustup toolchain install "$RUST_FOR_AGAVE_RUN" --profile minimal
+          cargo "+$RUST_FOR_AGAVE_RUN" build --release --locked
+          mkdir -p "$GITHUB_WORKSPACE/agave-run"
+          cp target/release/agave-run "$GITHUB_WORKSPACE/agave-run/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: agave-run
+          path: agave-run/agave-run
+          if-no-files-found: error
+
+  compare:
+    needs: [rattlesnake-runner, cases, agave-run]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: coldrattle
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: art
+      - name: Compare rattlesnake with LiteSVM and Agave on every run
+        run: |
+          chmod +x art/rattlesnake-runner/runner art/agave-run/agave-run
+          echo "$COLDRATTLE_SHA256  art/coldrattle-cases/coldrattle.so" | sha256sum --check --strict
+          sha256sum art/rattlesnake-runner/runner art/agave-run/agave-run art/coldrattle-cases/cases/cases.bin
+          cat art/coldrattle-cases/cases/meta.json
+          set +e
+          python3 coldrattle/tools/rattlesnake/compare.py art/coldrattle-cases/cases art/coldrattle-cases/coldrattle.so \
+            art/rattlesnake-runner/runner art/agave-run/agave-run report
+          rc=$?
+          {
+            echo "## Coldrattle in rattlesnake"; echo
+            echo "rattle \`$RATTLE_COMMIT\`, rattlesnake \`$RATTLESNAKE_COMMIT\`, coldrattle.so sha256 \`$COLDRATTLE_SHA256\`"; echo
+            echo '```'; cat art/coldrattle-cases/cases/meta.json; echo '```'; echo
+            cat report/report.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp art/coldrattle-cases/cases/meta.json report/
+          sha256sum art/rattlesnake-runner/runner art/agave-run/agave-run art/coldrattle-cases/coldrattle.so > report/binaries.sha256
+          exit $rc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: crosscheck-report
+          path: report
