@@ -46,11 +46,12 @@ pub guard-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (v : Val) (c : ℕ) (s t : PS
 unfolding execC svm.sBPF.Prog.exec
 guard-ok S e v c s t h =
   let b = bind-ok (ev e s.0 s.1 v) (λ x. cond (eqb x 0) (err c) (ok s)) t h in
-  go (eqb b.0 0) refl b.2
+  go b.0 b.1 (eqb b.0 0) refl b.2
   where
-    go : (z : Bool) → eqb b.0 0 ≡ z → cond z (err c) (ok s) ≡ ok t → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x) × (eqb x 0 ≡ false) × (t ≡ s)
-    go true q h2 = err-ok c t h2 _
-    go false q h2 = (b.0, b.1, q, sym (ok-inj _ _ h2))
+    go : (x : ℕ) → ev e s.0 s.1 v ≡ ok x → (z : Bool) → eqb x 0 ≡ z → cond z (err c) (ok s) ≡ ok t
+      → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x) × (eqb x 0 ≡ false) × (t ≡ s)
+    go x ex true q h2 = err-ok c t h2 _
+    go x ex false q h2 = (x, ex, q, sym (ok-inj _ _ h2))
 
 pub cite-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (v : Val) (p q : CProg) (s r : PS) → execC S e (cite v p q) s ≡ ok r
   → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x) × (cond (eqb x 0) (execC S e q s) (execC S e p s) ≡ ok r)
