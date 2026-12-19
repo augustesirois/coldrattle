@@ -1,0 +1,177 @@
+-- Reading a successful run backwards: if a statement (or an expression) succeeded, what was true
+-- and what it computed. Used to state what a successful vault instruction implies (cold.Rules).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd
+from svm.Account use Db, Res, ok, err, bind, bind-ok, key, nAccs, ixLen, fld, isSigner, isWritable
+from svm.sBPF.Prog use Env, Loc, PS, setL, Val, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kw,
+  KRef, kKey, kOwner, kProg, kFld, kIxd, Op, ev, kref, binop, b2n, accChk, fits, skip, set, fail
+from cold.Lang use CProg, prim, cseq, cite, execC
+from cold.Vault use guard, seqs
+
+pub ok-inj : {A : Type 0} (a b : A) → ◌≡◌ {A = Res A} (ok a) (ok b) → a ≡ b
+ok-inj a b h = cc
+
+pub err-ok : {A : Type 0} (c : ℕ) (a : A) → ◌≡◌ {A = Res A} (err c) (ok a) → (x : Type 0) → x
+err-ok c a h x = absurd cc
+
+-- a check `cond b r (err c)` that succeeded
+pub cond-ok : {A : Type 0} (b : Bool) (r : Res A) (c : ℕ) (y : A) → cond b r (err c) ≡ ok y → (b ≡ true) × (r ≡ ok y)
+cond-ok true r c y h = (refl, h)
+cond-ok false r c y h = err-ok c y h _
+
+pub b2n-nz : (b : Bool) → eqb (b2n b) 0 ≡ false → b ≡ true
+unfolding b2n
+b2n-nz true h = refl
+b2n-nz false h = absurd cc
+
+-- ---- statements
+pub seqs-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (p : CProg) (ps : List CProg) (s r : PS) → execC S e (seqs (p ∷ ps)) s ≡ ok r
+  → (t : PS) × (execC S e p s ≡ ok t) × (execC S e (seqs ps) t ≡ ok r)
+unfolding seqs execC
+seqs-ok S e p ps s r h = bind-ok (execC S e p s) (λ t. execC S e (seqs ps) t) r h
+
+pub set-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (k : ℕ) (v : Val) (s t : PS) → execC S e (prim (set k v)) s ≡ ok t
+  → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x) × (t ≡ (s.0, setL s.1 k x))
+unfolding execC svm.sBPF.Prog.exec
+set-ok S e k v s t h =
+  let b = bind-ok (ev e s.0 s.1 v) (λ x. ok (s.0, setL s.1 k x)) t h in
+  (b.0, b.1, sym (ok-inj _ _ b.2))
+
+pub guard-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (v : Val) (c : ℕ) (s t : PS) → execC S e (guard v c) s ≡ ok t
+  → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x) × (eqb x 0 ≡ false) × (t ≡ s)
+unfolding execC svm.sBPF.Prog.exec
+guard-ok S e v c s t h =
+  let b = bind-ok (ev e s.0 s.1 v) (λ x. cond (eqb x 0) (err c) (ok s)) t h in
+  go (eqb b.0 0) refl b.2
+  where
+    go : (z : Bool) → eqb b.0 0 ≡ z → cond z (err c) (ok s) ≡ ok t → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x) × (eqb x 0 ≡ false) × (t ≡ s)
+    go true q h2 = err-ok c t h2 _
+    go false q h2 = (b.0, b.1, q, sym (ok-inj _ _ h2))
+
+pub cite-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (v : Val) (p q : CProg) (s r : PS) → execC S e (cite v p q) s ≡ ok r
+  → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x) × (cond (eqb x 0) (execC S e q s) (execC S e p s) ≡ ok r)
+unfolding execC
+cite-ok S e v p q s r h = bind-ok (ev e s.0 s.1 v) (λ x. cond (eqb x 0) (execC S e q s) (execC S e p s)) r h
+
+-- ---- expressions
+pub ev-lit : (e : Env) (db : Db) (L : Loc) (n x : ℕ) → ev e db L (lit n) ≡ ok x → x ≡ n
+unfolding ev
+ev-lit e db L n x h = sym (ok-inj _ _ h)
+
+pub ev-loc : (e : Env) (db : Db) (L : Loc) (n x : ℕ) → ev e db L (loc n) ≡ ok x → x ≡ L n
+unfolding ev
+ev-loc e db L n x h = sym (ok-inj _ _ h)
+
+pub ev-ixlen : (e : Env) (db : Db) (L : Loc) (x : ℕ) → ev e db L ixlen ≡ ok x → x ≡ ixLen e.ix
+unfolding ev
+ev-ixlen e db L x h = sym (ok-inj _ _ h)
+
+pub ev-nacc : (e : Env) (db : Db) (L : Loc) (x : ℕ) → ev e db L nacc ≡ ok x → x ≡ nAccs e.ix
+unfolding ev
+ev-nacc e db L x h = sym (ok-inj _ _ h)
+
+pub ev-bin : (e : Env) (db : Db) (L : Loc) (op : Op) (a b : Val) (x : ℕ) → ev e db L (bin op a b) ≡ ok x
+  → (y : ℕ) × (z : ℕ) × (ev e db L a ≡ ok y) × (ev e db L b ≡ ok z) × (x ≡ binop op y z)
+unfolding ev
+ev-bin e db L op a b x h =
+  let p = bind-ok (ev e db L a) (λ y. bind (ev e db L b) (λ z. ok (binop op y z))) x h in
+  let q = bind-ok (ev e db L b) (λ z. ok (binop op p.0 z)) x p.2 in
+  (p.0, q.0, p.1, q.1, sym (ok-inj _ _ q.2))
+
+pub accChk-ok : (e : Env) (i k : ℕ) → accChk e.ix i ≡ ok k → (i < nAccs e.ix) × (k ≡ key e.ix i)
+unfolding accChk
+accChk-ok e i k h = let c = cond-ok (ltb i (nAccs e.ix)) (ok (key e.ix i)) _ k h in
+  ((native.Bool.ltb-eq-true_iff i (nAccs e.ix)).0 c.0, sym (ok-inj _ _ c.1))
+
+pub ev-ixd : (e : Env) (db : Db) (L : Loc) (w o x : ℕ) → ev e db L (ixd w (lit o)) ≡ ok x
+  → (o + w ≤ ixLen e.ix) × (x ≡ rd w e.ix.ixd o)
+unfolding ev fits
+ev-ixd e db L w o x h = let c = cond-ok (leb (o + w) (ixLen e.ix)) (ok (rd w e.ix.ixd o)) _ x h in
+  ((native.Bool.leb-eq-true_iff (o + w) (ixLen e.ix)).0 c.0, sym (ok-inj _ _ c.1))
+
+pub ev-dat : (e : Env) (db : Db) (L : Loc) (i w o x : ℕ) → ev e db L (dat i w (lit o)) ≡ ok x
+  → (i < nAccs e.ix) × (o + w ≤ native.List.length (db (key e.ix i)).bytes) × (x ≡ fld w db (key e.ix i) o)
+unfolding ev fits
+ev-dat e db L i w o x h =
+  let b = bind-ok (accChk e.ix i) (λ k. cond (leb (o + w) (native.List.length (db k).bytes)) (ok (fld w db k o)) (err svm.sBPF.Prog.E_SMALL)) x h in
+  let a = accChk-ok e i b.0 b.1 in
+  let c = cond-ok _ (ok (fld w db b.0 o)) _ x b.2 in
+  (a.0, rw (← a.1) ((native.Bool.leb-eq-true_iff _ _).0 c.0), rw (← a.1) (sym (ok-inj _ _ c.1)))
+
+pub ev-dlen : (e : Env) (db : Db) (L : Loc) (i x : ℕ) → ev e db L (dlen i) ≡ ok x
+  → (i < nAccs e.ix) × (x ≡ native.List.length (db (key e.ix i)).bytes)
+unfolding ev
+ev-dlen e db L i x h =
+  let b = bind-ok (accChk e.ix i) (λ k. ok (native.List.length (db k).bytes)) x h in
+  let a = accChk-ok e i b.0 b.1 in (a.0, rw (← a.1) (sym (ok-inj _ _ b.2)))
+
+pub ev-lam : (e : Env) (db : Db) (L : Loc) (i x : ℕ) → ev e db L (lam i) ≡ ok x
+  → (i < nAccs e.ix) × (x ≡ (db (key e.ix i)).lamports)
+unfolding ev
+ev-lam e db L i x h =
+  let b = bind-ok (accChk e.ix i) (λ k. ok (db k).lamports) x h in
+  let a = accChk-ok e i b.0 b.1 in (a.0, rw (← a.1) (sym (ok-inj _ _ b.2)))
+
+pub ev-signer : (e : Env) (db : Db) (L : Loc) (i x : ℕ) → ev e db L (signer i) ≡ ok x
+  → (i < nAccs e.ix) × (x ≡ b2n (isSigner e.ix i))
+unfolding ev
+ev-signer e db L i x h =
+  let b = bind-ok (accChk e.ix i) (λ k. ok (b2n (isSigner e.ix i))) x h in
+  ((accChk-ok e i b.0 b.1).0, sym (ok-inj _ _ b.2))
+
+pub ev-writable : (e : Env) (db : Db) (L : Loc) (i x : ℕ) → ev e db L (writable i) ≡ ok x
+  → (i < nAccs e.ix) × (x ≡ b2n (isWritable e.ix i))
+unfolding ev
+ev-writable e db L i x h =
+  let b = bind-ok (accChk e.ix i) (λ k. ok (b2n (isWritable e.ix i))) x h in
+  ((accChk-ok e i b.0 b.1).0, sym (ok-inj _ _ b.2))
+
+pub ev-kw : (e : Env) (db : Db) (L : Loc) (i k x : ℕ) → ev e db L (kw i k) ≡ ok x
+  → (i < nAccs e.ix) × (x ≡ key e.ix i / 2 ^ (64 * k) % 18446744073709551616)
+unfolding ev
+ev-kw e db L i k x h =
+  let b = bind-ok (accChk e.ix i) (λ y. ok (y / 2 ^ (64 * k) % 18446744073709551616)) x h in
+  let a = accChk-ok e i b.0 b.1 in (a.0, rw (← a.1) (sym (ok-inj _ _ b.2)))
+
+pub ev-keq : (e : Env) (db : Db) (L : Loc) (a b : KRef) (x : ℕ) → ev e db L (keq a b) ≡ ok x
+  → (y : ℕ) × (z : ℕ) × (kref e db a ≡ ok y) × (kref e db b ≡ ok z) × (x ≡ b2n (eqb y z))
+unfolding ev
+ev-keq e db L a b x h =
+  let p = bind-ok (kref e db a) (λ y. bind (kref e db b) (λ z. ok (b2n (eqb y z)))) x h in
+  let q = bind-ok (kref e db b) (λ z. ok (b2n (eqb p.0 z))) x p.2 in
+  (p.0, q.0, p.1, q.1, sym (ok-inj _ _ q.2))
+
+pub kref-key : (e : Env) (db : Db) (i y : ℕ) → kref e db (kKey i) ≡ ok y → (i < nAccs e.ix) × (y ≡ key e.ix i)
+unfolding kref
+kref-key e db i y h =
+  let b = bind-ok (accChk e.ix i) (λ k. ok k) y h in
+  let a = accChk-ok e i b.0 b.1 in (a.0, sym (ok-inj _ _ b.2) ∙ a.1)
+
+pub kref-owner : (e : Env) (db : Db) (i y : ℕ) → kref e db (kOwner i) ≡ ok y → (i < nAccs e.ix) × (y ≡ (db (key e.ix i)).owner)
+unfolding kref
+kref-owner e db i y h =
+  let b = bind-ok (accChk e.ix i) (λ k. ok (db k).owner) y h in
+  let a = accChk-ok e i b.0 b.1 in (a.0, rw (← a.1) (sym (ok-inj _ _ b.2)))
+
+pub kref-prog : (e : Env) (db : Db) (y : ℕ) → kref e db kProg ≡ ok y → y ≡ e.ix.prog
+unfolding kref
+kref-prog e db y h = sym (ok-inj _ _ h)
+
+pub kref-fld : (e : Env) (db : Db) (i o y : ℕ) → kref e db (kFld i o) ≡ ok y
+  → (i < nAccs e.ix) × (y ≡ fld 32 db (key e.ix i) o)
+unfolding kref fits
+kref-fld e db i o y h =
+  let b = bind-ok (accChk e.ix i) (λ k. cond (leb (o + 32) (native.List.length (db k).bytes)) (ok (fld 32 db k o)) (err svm.sBPF.Prog.E_SMALL)) y h in
+  let a = accChk-ok e i b.0 b.1 in
+  let c = cond-ok _ (ok (fld 32 db b.0 o)) _ y b.2 in
+  (a.0, rw (← a.1) (sym (ok-inj _ _ c.1)))
+
+pub kref-ixd : (e : Env) (db : Db) (o y : ℕ) → kref e db (kIxd o) ≡ ok y → (o + 32 ≤ ixLen e.ix) × (y ≡ rd 32 e.ix.ixd o)
+unfolding kref fits
+kref-ixd e db o y h =
+  let c = cond-ok (leb (o + 32) (ixLen e.ix)) (ok (rd 32 e.ix.ixd o)) _ y h in
+  ((native.Bool.leb-eq-true_iff (o + 32) (ixLen e.ix)).0 c.0, sym (ok-inj _ _ c.1))
