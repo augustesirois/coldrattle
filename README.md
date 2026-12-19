@@ -1,10 +1,10 @@
 # Coldrattle
 
-A quantum-safe Solana vault, proved in AnTT (the proof checker of Anthropic's [Rattle](https://github.com/anthropics/rattle)) down to the sBPF bytes that run onchain.
+A quantum-safe Solana vault, proved in AnTT (the proof checker of Anthropic's [Rattle](https://github.com/anthropics/rattle)) down to the sBPF bytes it deploys.
 
 Funds sit in a program-owned account. Only a Winternitz one-time signature (WOTS) can move them, and a WOTS signature uses nothing but SHA-256. A quantum computer does not break it the way it breaks ed25519.
 
-**Status: experimental and unaudited. Do not hold real funds in it.** The proofs are complete for the rules listed below. Each rule rests on the trusted base listed further down, and the cryptography itself is not proved.
+**Status: experimental and unaudited. Do not hold real funds in it.** Coldrattle is not deployed on any public cluster yet: it is strict sBPF v3, and devnet, testnet and mainnet do not have the sBPF v3 feature active yet. Its bytes are tested in LiteSVM (below). The proofs are complete for the rules listed below. Each rule rests on the trusted base listed further down, and the cryptography itself is not proved.
 
 Coldrattle is built on [svm-antt](https://github.com/aeyakovenko/svm-antt) by toly (Anatoly Yakovenko). svm-antt supplies the sBPF v3 machine model, the handler language `Prog`, its compiler to sBPF, the proof that the compiler is correct, and the ELF writer. Coldrattle adds one statement, `sha`, together with the proof that its compiled code is correct. It then writes the vault in that language and proves the vault's rules. svm-antt is used unmodified, pinned at `4011cc5b4ac378bac4e167ef31785d77158c153c`.
 
