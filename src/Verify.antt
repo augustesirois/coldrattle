@@ -1,0 +1,51 @@
+-- The 34 chain blocks of the verifier compute the WOTS public key of cold.Wots: run on the digest M
+-- (in the register, locals 0..3), the blocks, the checksum hand-over and the last two blocks leave in
+-- locals 32..35 the number `wotsPk S vk c M sg`, where sg i is the signature's 24 bytes at 41 + 24 i.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Nat use zero-add, add-zero, pow-succ', div-div-eq-div-mul
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use le, rd
+from svm.Account use Db, Res, ok, err, bind, ixLen
+from svm.Runtime.Pda use Sha
+from svm.sBPF.Prog use Env, Loc, PS, setL
+from cold.Lang use CProg, execC, cseq, K64
+from cold.Vault use block, blocks
+from cold.Wots use walk, K192, K256, tbase, byte, csum, digit, chainEnd, fold, W
+from cold.Block use Pre, foldStep, block-ok, regOf, aOf, W4
+
+-- k blocks from chain n, register R, checksum s, fold A
+unfoldable pub foldR : Sha → ℕ → ℕ → Env → ℕ → ℕ → ℕ → ℕ → ℕ
+foldR S vk c e n R A zero = A
+foldR S vk c e n R A (suc k) = foldStep S vk c e (n + k) (R / 256 ^ k) (foldR S vk c e n R A k)
+
+unfoldable pub sumR : ℕ → ℕ → ℕ → ℕ
+sumR R s zero = s
+sumR R s (suc k) = sumR R s k + (255 - R / 256 ^ k % 256)
+
+pub div-pow : (R k : ℕ) → R / 256 ^ k / 256 ≡ R / 256 ^ suc k
+div-pow R k = div-div-eq-div-mul R (256 ^ k) 256 ∙ ap (λ x. R / x) (sym (pow-succ' 256 k ∙ omega))
+
+pub sumR-le : (R s k : ℕ) → sumR R s k ≤ s + 255 * k
+unfolding sumR
+sumR-le R s zero = omega
+sumR-le R s (suc k) = omega (sumR-le R s k)
+
+pub foldR-lt : (S : Sha) (vk c : ℕ) (e : Env) (n R A k : ℕ) → A < K256 → foldR S vk c e n R A k < K256
+unfolding foldR
+foldR-lt S vk c e n R A zero h = h
+foldR-lt S vk c e n R A (suc k) h = S.lt _
+
+-- ==== k BLOCKS ====
+pub blocks-ok : (S : Sha) (e : Env) (db : Db) (c vk n R s A k : ℕ) (L : Loc) → ixLen e.ix ≡ 857 → n + k ≤ 34
+  → s + 255 * k < K64 → A < K256 → Pre e c vk n R s A L
+  → (L2 : Loc) × (execC S e (blocks k) (db, L) ≡ ok (db, L2))
+    × Pre e c vk (n + k) (R / 256 ^ k) (sumR R s k) (foldR S vk c e n R A k) L2
+unfolding blocks execC foldR sumR
+blocks-ok S e db c vk n R s A zero L eix nk sk al p = (L, refl, rw (add-zero n, native.Nat.pow-zero 256, native.Nat.div-one R) p)
+blocks-ok S e db c vk n R s A (suc k) L eix nk sk al p =
+  let ih = blocks-ok S e db c vk n R s A k L eix (omega nk) (omega sk) al p in
+  let b = block-ok S e db c vk (n + k) (R / 256 ^ k) (sumR R s k) (foldR S vk c e n R A k) ih.0 eix (omega nk)
+            (omega (sk, sumR-le R s k)) (foldR-lt S vk c e n R A k al) ih.2 in
+  (b.0, rw ih.1 b.1, rw (div-pow R k, let q : suc (n + k) ≡ n + suc k = omega in q) b.2)

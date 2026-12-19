@@ -7,3 +7,4 @@ pub mod Vault
 pub mod Elf
 pub mod Chain
 pub mod Block
+pub mod Verify
