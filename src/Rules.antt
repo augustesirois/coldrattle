@@ -65,6 +65,10 @@ init-ok S e db L r h =
   (f1, f2, b2n-nz _ q3, b2n-nz _ q4, f5, f6, f7, ap (λ u. u.0) (nil-ok S e _ r h3))
 
 -- ==== THE TWO INSTRUCTIONS ====
+pub either : {A B C : Type 0} → (A → C) → (B → C) → A ⊎ B → C
+either f g (inl a) = f a
+either f g (inr b) = g b
+
 pub csplit : (b : Bool) (p q : Res PS) (t : PS) → cond b q p ≡ ok t → ((b ≡ false) × (p ≡ ok t)) ⊎ ((b ≡ true) × (q ≡ ok t))
 csplit true p q t h = inr (refl, h)
 csplit false p q t h = inl (refl, h)
@@ -89,29 +93,25 @@ vault-run S e db L r ks h =
   let i = ev-bin e db L _ _ _ c.0 c.1 in
   let ty : i.0 ≡ tag e = (ev-ixd e db L 1 0 i.0 i.2).1 in
   let z0 : i.1 ≡ 0 = ev-lit e db L _ i.1 i.3 in
-  go (csplit (eqb c.0 0) _ _ a.0 c.2)
-  where
-    go : ((eqb c.0 0 ≡ false) × (execC S e initP (db, L) ≡ ok a.0)) ⊎ ((eqb c.0 0 ≡ true) × (execC S e _ (db, L) ≡ ok a.0))
-      → Outcome S e db r.0
-    go (inl x) =
+  either
+    (λ x.
       let q : eqb (binop svm.sBPF.Prog.ceq i.0 i.1) 0 ≡ false = rw (← i.4) x.0 in
-      inl (sym ty ∙ ceq-t _ _ q ∙ z0, std.Path.subst (λ d. InitOk e db d) (sym rq) (init-ok S e db L a.0 x.1))
-    go (inr x) =
+      inl (sym ty ∙ ceq-t _ _ q ∙ z0, std.Path.subst (λ d. InitOk e db d) (sym rq) (init-ok S e db L a.0 x.1)))
+    (λ x.
       let c2 = cite-ok S e _ _ _ _ a.0 x.1 in
       let i2 = ev-bin e db L _ _ _ c2.0 c2.1 in
       let ty2 : i2.0 ≡ tag e = (ev-ixd e db L 1 0 i2.0 i2.2).1 in
       let z1 : i2.1 ≡ 1 = ev-lit e db L _ i2.1 i2.3 in
-      go2 (csplit (eqb c2.0 0) _ _ a.0 c2.2)
-      where
-        go2 : ((eqb c2.0 0 ≡ false) × (execC S e spendP (db, L) ≡ ok a.0)) ⊎ ((eqb c2.0 0 ≡ true) × (execC S e _ (db, L) ≡ ok a.0))
-          → Outcome S e db r.0
-        go2 (inl y) =
+      either
+        (λ y.
           let q : eqb (binop svm.sBPF.Prog.ceq i2.0 i2.1) 0 ≡ false = rw (← i2.4) y.0 in
           let a1 = seqs-ok S e checksP (msgP ∷ verifyP ∷ effectsP ∷ []) _ a.0 y.1 in
           let n2 = (checks-ok S e db L a1.0 a1.1).0.1 in
           inr (sym ty2 ∙ ceq-t _ _ q ∙ z1,
-               std.Path.subst (λ d. SpendOk S e db d) (sym rq) (spend-ok S e db L a.0 (ks 0 (omega n2)) (ks 1 (omega n2)) y.1))
-        go2 (inr y) = err-ok _ _ y.1 _
+               std.Path.subst (λ d. SpendOk S e db d) (sym rq) (spend-ok S e db L a.0 (ks 0 (omega n2)) (ks 1 (omega n2)) y.1)))
+        (λ y. err-ok _ _ y.1 _)
+        (csplit (eqb c2.0 0) (execC S e spendP (db, L)) _ a.0 c2.2))
+    (csplit (eqb c.0 0) (execC S e initP (db, L)) _ a.0 c.2)
 
 -- the program's result: a success is an init or a spend, as above
 pub vault-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db db' : Db) → KeysOk e → runC S e vault db ≡ ok db' → Outcome S e db db'
