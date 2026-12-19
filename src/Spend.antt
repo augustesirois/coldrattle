@@ -49,22 +49,25 @@ checks-ok S e db L t h =
   let g3 = gstep S e _ _ _ _ _ g2.3 in
   let k3 = ev-keq e db L _ _ g3.0 g3.1 in
   let f3 : (db (key e.ix 0)).owner ≡ e.ix.prog =
-    sym (kref-owner e db 0 k3.0 k3.2).1 ∙ (native.Bool.eqb-eq-true_iff _ _).0 (b2n-nz _ (rw (← k3.4) g3.2)) ∙ kref-prog e db k3.1 k3.3 in
+    let q : eqb (b2n (eqb k3.0 k3.1)) 0 ≡ false = rw (← k3.4) g3.2 in
+    sym (kref-owner e db 0 k3.0 k3.2).1 ∙ (native.Bool.eqb-eq-true_iff _ _).0 (b2n-nz _ q) ∙ kref-prog e db k3.1 k3.3 in
   let g4 = gstep S e _ _ _ _ _ g3.3 in
   let c4 = gcmp e db L _ _ _ g4.0 g4.1 g4.2 in
-  let f4 = sym (ev-dlen e db L 0 c4.0 c4.2).1 ∙ ceq-t _ _ c4.4 ∙ ev-lit e db L _ c4.1 c4.3 in
+  let f4 : native.List.length (db (key e.ix 0)).bytes ≡ 48 = sym (ev-dlen e db L 0 c4.0 c4.2).1 ∙ ceq-t _ _ c4.4 ∙ ev-lit e db L _ c4.1 c4.3 in
   let g5 = gstep S e _ _ _ _ _ g4.3 in
   let c5 = gcmp e db L _ _ _ g5.0 g5.1 g5.2 in
-  let f5 = sym (ev-dat e db L 0 8 0 c5.0 c5.2).2 ∙ ceq-t _ _ c5.4 ∙ ev-lit e db L _ c5.1 c5.3 in
+  let f5 : fld 8 db (key e.ix 0) 0 ≡ MAGIC = sym (ev-dat e db L 0 8 0 c5.0 c5.2).2 ∙ ceq-t _ _ c5.4 ∙ ev-lit e db L _ c5.1 c5.3 in
   let g6 = gstep S e _ _ _ _ _ g5.3 in
-  let f6 = b2n-nz _ (rw (← (ev-writable e db L 0 g6.0 g6.1).1) g6.2) in
+  let q6 : eqb (b2n (isWritable e.ix 0)) 0 ≡ false = rw (← (ev-writable e db L 0 g6.0 g6.1).1) g6.2 in
+  let f6 : isWritable e.ix 0 ≡ true = b2n-nz _ q6 in
   let g7 = gstep S e _ _ _ _ _ g6.3 in
-  let f7 = b2n-nz _ (rw (← (ev-writable e db L 1 g7.0 g7.1).1) g7.2) in
+  let q7 : eqb (b2n (isWritable e.ix 1)) 0 ≡ false = rw (← (ev-writable e db L 1 g7.0 g7.1).1) g7.2 in
+  let f7 : isWritable e.ix 1 ≡ true = b2n-nz _ q7 in
   let g8 = gstep S e _ _ _ _ _ g7.3 in
   let c8 = gcmp e db L _ _ _ g8.0 g8.1 g8.2 in
   let k8 = ev-keq e db L _ _ c8.0 c8.2 in
   let z8 : c8.0 ≡ 0 = ceq-t _ _ c8.4 ∙ ev-lit e db L _ c8.1 c8.3 in
-  let f8 = rw ((kref-key e db 0 k8.0 k8.2).1, (kref-key e db 1 k8.1 k8.3).1) (b2n-z _ (sym k8.4 ∙ z8)) in
+  let f8 : eqb (key e.ix 0) (key e.ix 1) ≡ false = rw (← (kref-key e db 0 k8.0 k8.2).1, ← (kref-key e db 1 k8.1 k8.3).1) (b2n-z _ (sym k8.4 ∙ z8)) in
   let s9 = sstep S e _ _ _ _ _ g8.3 in
   let e9 = (ev-dat e db L 0 8 8 s9.0 s9.1).2 in
   ?rest
