@@ -13,7 +13,8 @@ from svm.sBPF.Prog use Env, Loc, PS, setL, Val, Op, ev, kref, binop, b2n, ceq, c
 from cold.Lang use CProg, execC
 from cold.Vault use checksP, MAGIC, RENT, UMAX
 from cold.Lang use K64, set4, w0, w1, w2, w3
-from cold.Vault use verifyP, msgP, effectsP
+from cold.Vault use verifyP, msgP, effectsP, spendP
+from cold.CorrectC use execC-keeps
 from cold.Wots use wotsPk, K256, msg, TAG
 from cold.Block use Pre, regOf, aOf, W4
 from cold.Verify use blocks-ok, sumR, sumR-le, foldR, foldR-lt
@@ -281,3 +282,53 @@ effects-ok S e db L r h =
     let x : w.0 ≡ wadd (L 8) (L 6) = i.4 ∙ ap (λ a. wadd a i.1) (ev-loc e d3 L 8 i.0 i.2) ∙ ap (λ b. wadd (L 8) b) (ev-loc e d3 L 6 i.1 i.3) in
     w.2 ∙ ap (λ v. (setLam d3 (key e.ix 1) v, L)) x) in
   ap (λ u. u.0) (nil-ok S e _ r h4)
+
+-- ==== A SPEND ====
+-- C the counter, A the amount, N the next commitment; the signature is checked against the stored commitment
+abbrev pub SpendOk : svm.Runtime.Pda.Sha → Env → Db → Db → Type 0
+SpendOk S e db db' = Checks e db
+  × (wotsPk S (key e.ix 0) (fld 8 db (key e.ix 0) 8)
+       (msg S (key e.ix 0) (key e.ix 1) (rd 8 e.ix.ixd 1) (rd 32 e.ix.ixd 9) (fld 8 db (key e.ix 0) 8)) (sgOf e)
+     ≡ fld 32 db (key e.ix 0) 16)
+  × (db' ≡ Spent e db (fld 8 db (key e.ix 0) 8) (rd 8 e.ix.ixd 1) (db (key e.ix 0)).lamports (db (key e.ix 1)).lamports)
+
+pub spend-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (L : Loc) (r : PS) → key e.ix 0 < K256 → key e.ix 1 < K256
+  → execC S e spendP (db, L) ≡ ok r → SpendOk S e db r.0
+unfolding setL cold.Vault.seqs cold.Vault.blocks cold.Lang.assignsC svm.sBPF.CorrectP.assigns
+spend-ok S e db L r k0 k1 h =
+  let C = fld 8 db (key e.ix 0) 8 in
+  let A = rd 8 e.ix.ixd 1 in
+  let a1 = seqs-ok S e _ _ _ r h in
+  let ck = checks-ok S e db L a1.0 a1.1 in
+  let h2 = pstep2 S e _ _ _ r h (db, Lc e db L) (λ t ht. (checks-ok S e db L t ht).1) in
+  let a2 = seqs-ok S e _ _ _ r h2 in
+  let t2 = a2.0 in
+  let m = msg-ok S e db (Lc e db L) t2 k0 k1 a2.1 in
+  let m5 : t2.1 5 ≡ C = execC-keeps S e msgP 5 refl (db, Lc e db L) t2 a2.1 in
+  let m6 : t2.1 6 ≡ A = execC-keeps S e msgP 6 refl (db, Lc e db L) t2 a2.1 in
+  let m7 : t2.1 7 ≡ (db (key e.ix 0)).lamports = execC-keeps S e msgP 7 refl (db, Lc e db L) t2 a2.1 in
+  let m8 : t2.1 8 ≡ (db (key e.ix 1)).lamports = execC-keeps S e msgP 8 refl (db, Lc e db L) t2 a2.1 in
+  let a3 = seqs-ok S e _ _ _ r a2.2 in
+  let t3 = a3.0 in
+  let ml : regOf t2.1 < K256 = rw m.1 (S.lt _) in
+  let v = verify-ok S e t2.0 t2.1 t3 ck.0.0 k0 m.2 ml a3.1 in
+  let v5 : t3.1 5 ≡ t2.1 5 = execC-keeps S e verifyP 5 refl t2 t3 a3.1 in
+  let v6 : t3.1 6 ≡ t2.1 6 = execC-keeps S e verifyP 6 refl t2 t3 a3.1 in
+  let v7 : t3.1 7 ≡ t2.1 7 = execC-keeps S e verifyP 7 refl t2 t3 a3.1 in
+  let v8 : t3.1 8 ≡ t2.1 8 = execC-keeps S e verifyP 8 refl t2 t3 a3.1 in
+  let a4 = seqs-ok S e _ _ _ r a3.2 in
+  let ef = effects-ok S e t3.0 t3.1 a4.0 a4.1 in
+  let rq : r ≡ a4.0 = nil-ok S e _ r a4.2 in
+  let d3 : t3.0 ≡ db = v.1 ∙ m.0 in
+  let sig : wotsPk S (key e.ix 0) C (msg S (key e.ix 0) (key e.ix 1) A (rd 32 e.ix.ixd 9) C) (sgOf e) ≡ fld 32 db (key e.ix 0) 16 =
+    ap (λ x. wotsPk S (key e.ix 0) x (msg S (key e.ix 0) (key e.ix 1) A (rd 32 e.ix.ixd 9) C) (sgOf e)) (sym m5)
+    ∙ ap (λ y. wotsPk S (key e.ix 0) (t2.1 5) y (sgOf e)) (sym m.1)
+    ∙ v.0 ∙ ap (λ d. fld 32 d (key e.ix 0) 16) m.0 in
+  let out : r.0 ≡ Spent e db C A (db (key e.ix 0)).lamports (db (key e.ix 1)).lamports =
+    ap (λ u. u.0) rq ∙ ef
+    ∙ ap (λ d. Spent e d (t3.1 5) (t3.1 6) (t3.1 7) (t3.1 8)) d3
+    ∙ ap (λ x. Spent e db x (t3.1 6) (t3.1 7) (t3.1 8)) (v5 ∙ m5)
+    ∙ ap (λ x. Spent e db C x (t3.1 7) (t3.1 8)) (v6 ∙ m6)
+    ∙ ap (λ x. Spent e db C A x (t3.1 8)) (v7 ∙ m7)
+    ∙ ap (λ x. Spent e db C A (db (key e.ix 0)).lamports x) (v8 ∙ m8) in
+  (ck.0, sig, out)
