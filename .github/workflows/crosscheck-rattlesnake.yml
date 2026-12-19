@@ -179,8 +179,7 @@ jobs:
       - name: Build the LiteSVM harness
         working-directory: coldrattle/tools/harness
         run: |
-          cargo build --release
-          git -C "$GITHUB_WORKSPACE/coldrattle" diff -- tools/harness/Cargo.lock
+          cargo build --release --locked
       - name: Run the scenario and the mutations in LiteSVM, keeping every input
         working-directory: coldrattle
         run: |

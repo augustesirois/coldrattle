@@ -620,6 +620,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "coldrattle-harness"
+version = "0.1.0"
+dependencies = [
+ "agave-feature-set",
+ "litesvm",
+ "serde_json",
+ "sha2 0.10.9",
+ "solana-account",
+ "solana-address 2.7.0",
+ "solana-clock 3.2.1",
+ "solana-compute-budget",
+ "solana-instruction 3.5.1",
+ "solana-keypair",
+ "solana-message",
+ "solana-program-runtime",
+ "solana-rent",
+ "solana-signer",
+ "solana-transaction",
+ "solana-transaction-context",
+]
+
+[[package]]
 name = "combine"
 version = "3.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1908,28 +1930,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
-]
-
-[[package]]
-name = "coldrattle-harness"
-version = "0.1.0"
-dependencies = [
- "agave-feature-set",
- "litesvm",
- "serde_json",
- "sha2 0.10.9",
- "solana-account",
- "solana-address 2.7.0",
- "solana-clock 3.2.1",
- "solana-compute-budget",
- "solana-instruction 3.5.1",
- "solana-keypair",
- "solana-message",
- "solana-program-runtime",
- "solana-rent",
- "solana-signer",
- "solana-transaction",
- "solana-transaction-context",
 ]
 
 [[package]]
