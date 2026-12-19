@@ -58,7 +58,7 @@ pub block-ok : (S : Sha) (e : Env) (db : Db) (c vk n R s A : ℕ) (L : Loc) → 
   → s + 255 < K64 → A < K256 → Pre e c vk n R s A L
   → (L2 : Loc) × (execC S e block (db, L) ≡ ok (db, L2))
     × Pre e c vk (suc n) (R / 256) (s + (255 - R % 256)) (foldStep S vk c e n R A) L2
-unfolding execC svm.sBPF.Prog.exec svm.sBPF.Prog.ev svm.sBPF.Prog.binop setL wadd wsub wmul vals
+unfolding execC svm.sBPF.Prog.exec svm.sBPF.Prog.ev svm.sBPF.Prog.binop setL wadd wsub wmul vals seqs rd le
 block-ok S e db c vk n R s A L eix nl sl al p =
   let x0 = L 0 % 256 in
   let L1 = setL L 10 x0 in
