@@ -4,6 +4,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
 from native.Nat use zero-add
 from native.List use length
 from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use true
 from std.Logic use ◌⊎◌, inl, inr
 from std.Option use some
 from std.Path use refl, ap, ◌≡◌, ◌∙◌
