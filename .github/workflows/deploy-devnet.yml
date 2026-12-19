@@ -1,0 +1,165 @@
+# Deploys the vault to Solana devnet, built from the proved source, and checks that the onchain
+# bytes are the bytes built here. Manual runs only.
+#
+# - The deploy key comes from the DEVNET_DEPLOYER_KEYPAIR secret (a Solana CLI keypair file). It is
+#   written to $RUNNER_TEMP only, never printed or uploaded, and deleted at the end. Its address
+#   must be EXPECTED_DEPLOYER, which stays the upgrade authority.
+# - Without the secret, the run makes a throwaway key in $RUNNER_TEMP and funds it by devnet airdrop.
+#   The throwaway key is the upgrade authority and is deleted, so that deployment can never be upgraded.
+# - Leave program_id empty for a new program. Give an existing program's address to upgrade it
+#   (the deployer must be its upgrade authority).
+name: deploy-devnet
+on:
+  workflow_dispatch:
+    inputs:
+      program_id:
+        description: "existing program address to upgrade (empty: deploy a new program)"
+        required: false
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: deploy-devnet
+  cancel-in-progress: false
+env:
+  RATTLE_COMMIT: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+  SVM_ANTT_COMMIT: 4011cc5b4ac378bac4e167ef31785d77158c153c
+  AGAVE_VERSION: v3.1.8
+  RPC: https://api.devnet.solana.com
+  EXPECTED_DEPLOYER: 4pXyBdKZx3Cc5Cc8FQULQkxVRiKSWQyPmmoNJFX1sK7S
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: coldrattle
+          persist-credentials: false
+      - name: Check the input
+        env:
+          PROGRAM_ID_IN: ${{ inputs.program_id }}
+        run: |
+          if [ -n "$PROGRAM_ID_IN" ] && ! [[ "$PROGRAM_ID_IN" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]]; then
+            echo "program_id is not a base58 address" >&2; exit 1
+          fi
+      - name: Check out Rattle (AnTT only) at the pinned commit
+        run: |
+          git init -q rattle-src && cd rattle-src
+          git remote add origin https://github.com/anthropics/rattle.git
+          git sparse-checkout set antt rattle/antt
+          git fetch -q --depth 1 origin "$RATTLE_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$RATTLE_COMMIT"
+      - name: Check out svm-antt at the pinned commit
+        run: |
+          git init -q svm-antt && cd svm-antt
+          git remote add origin https://github.com/aeyakovenko/svm-antt.git
+          git fetch -q --depth 1 origin "$SVM_ANTT_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SVM_ANTT_COMMIT"
+      - name: Cache the AnTT build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: rattle-src/antt/target/release
+          key: antt-${{ env.RATTLE_COMMIT }}-${{ runner.os }}-v1
+      - name: Build AnTT
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: rattle-src/antt
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release -p antt -p antt-core
+      - name: Emit the vault ELF from the source
+        working-directory: coldrattle
+        run: |
+          set -o pipefail
+          export ANTT="$GITHUB_WORKSPACE/rattle-src/antt/target/release/antt"
+          export ANTT_CACHE_DIR="$RUNNER_TEMP/antt-cache"
+          python3 tools/emit "$RUNNER_TEMP/coldrattle.so"
+      - name: Install the Solana CLI (Agave ${{ env.AGAVE_VERSION }})
+        run: |
+          sh -c "$(curl -sSfL "https://release.anza.xyz/${AGAVE_VERSION}/install")" > /dev/null
+          BIN="$HOME/.local/share/solana/install/active_release/bin"
+          echo "$BIN" >> "$GITHUB_PATH"
+          "$BIN/solana" --version | grep -F " ${AGAVE_VERSION#v} "
+      - name: The deploy key (runner only)
+        env:
+          DEPLOYER_KEYPAIR: ${{ secrets.DEVNET_DEPLOYER_KEYPAIR }}
+        run: |
+          umask 077
+          KEY="$RUNNER_TEMP/deployer.json"
+          if [ -n "$DEPLOYER_KEYPAIR" ]; then
+            printf '%s' "$DEPLOYER_KEYPAIR" > "$KEY"
+            ADDR=$(solana-keygen pubkey "$KEY")
+            if [ "$ADDR" != "$EXPECTED_DEPLOYER" ]; then
+              echo "the secret's address is not EXPECTED_DEPLOYER" >&2; rm -f "$KEY"; exit 1
+            fi
+            echo "KEY_SOURCE=secret" >> "$GITHUB_ENV"
+          else
+            solana-keygen new --no-bip39-passphrase --silent --force -o "$KEY" > /dev/null
+            ADDR=$(solana-keygen pubkey "$KEY")
+            echo "KEY_SOURCE=throwaway" >> "$GITHUB_ENV"
+          fi
+          echo "KEY=$KEY" >> "$GITHUB_ENV"
+          echo "DEPLOYER=$ADDR" >> "$GITHUB_ENV"
+          echo "deployer $ADDR (from the $( [ -n "$DEPLOYER_KEYPAIR" ] && echo secret || echo throwaway key ))"
+      - name: Fund the deployer (devnet airdrop only if short)
+        run: |
+          need=2500000000
+          have=$(solana balance "$DEPLOYER" --lamports --url "$RPC" | awk '{print $1}')
+          tries=0
+          while [ "$have" -lt "$need" ] && [ "$tries" -lt 6 ]; do
+            solana airdrop 1 "$DEPLOYER" --url "$RPC" > /dev/null || sleep 15
+            have=$(solana balance "$DEPLOYER" --lamports --url "$RPC" | awk '{print $1}')
+            tries=$((tries + 1))
+          done
+          echo "balance of $DEPLOYER: $have lamports"
+          [ "$have" -ge 1500000000 ] || { echo "not enough devnet SOL to deploy" >&2; exit 1; }
+      - name: Deploy
+        env:
+          PROGRAM_ID_IN: ${{ inputs.program_id }}
+        run: |
+          umask 077
+          if [ -n "$PROGRAM_ID_IN" ]; then
+            PROG_ARG="$PROGRAM_ID_IN"
+          else
+            solana-keygen new --no-bip39-passphrase --silent --force -o "$RUNNER_TEMP/program.json" > /dev/null
+            PROG_ARG="$RUNNER_TEMP/program.json"
+          fi
+          solana program deploy "$RUNNER_TEMP/coldrattle.so" \
+            --program-id "$PROG_ARG" --upgrade-authority "$KEY" --keypair "$KEY" \
+            --url "$RPC" --use-rpc --max-sign-attempts 50 --output json > "$RUNNER_TEMP/deploy.json"
+          PROGRAM_ID=$(jq -r .programId "$RUNNER_TEMP/deploy.json")
+          [[ "$PROGRAM_ID" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]]
+          echo "PROGRAM_ID=$PROGRAM_ID" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/program.json"
+          echo "program $PROGRAM_ID"
+      - name: Check the onchain program against the local build
+        run: |
+          set -o pipefail
+          solana program show "$PROGRAM_ID" --url "$RPC" --output json > "$RUNNER_TEMP/show.json"
+          AUTH=$(jq -r .authority "$RUNNER_TEMP/show.json")
+          [ "$AUTH" = "$DEPLOYER" ] || { echo "upgrade authority is $AUTH, expected $DEPLOYER" >&2; exit 1; }
+          solana program dump "$PROGRAM_ID" "$RUNNER_TEMP/onchain.so" --url "$RPC" > /dev/null
+          N=$(stat -c %s "$RUNNER_TEMP/coldrattle.so")
+          LOCAL=$(sha256sum "$RUNNER_TEMP/coldrattle.so" | cut -d' ' -f1)
+          ONCHAIN=$(head -c "$N" "$RUNNER_TEMP/onchain.so" | sha256sum | cut -d' ' -f1)
+          # any bytes past the program are the account's zero padding
+          PAD=$(tail -c +"$((N + 1))" "$RUNNER_TEMP/onchain.so" | tr -d '\0' | wc -c)
+          {
+            echo "## Devnet deploy"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| program | [\`$PROGRAM_ID\`](https://explorer.solana.com/address/$PROGRAM_ID?cluster=devnet) |"
+            echo "| upgrade authority | \`$AUTH\` ($KEY_SOURCE key) |"
+            echo "| local sha256 | \`$LOCAL\` ($N bytes) |"
+            echo "| onchain sha256 (first $N bytes) | \`$ONCHAIN\` |"
+            echo "| nonzero bytes after the program | $PAD |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$LOCAL" = "$ONCHAIN" ] && [ "$PAD" = "0" ] || { echo "onchain bytes differ from the local build" >&2; exit 1; }
+          echo "onchain bytes match the local build: $LOCAL"
+      - name: Delete the keys
+        if: always()
+        run: rm -f "$RUNNER_TEMP/deployer.json" "$RUNNER_TEMP/program.json"

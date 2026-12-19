@@ -1,18 +1,118 @@
 # Coldrattle
 
-A quantum-safe Solana vault, proved in [AnTT](https://github.com/anthropics/rattle) (the proof checker of Anthropic's Rattle) down to the sBPF bytes that run onchain.
+A quantum-safe Solana vault, proved in AnTT (the proof checker of Anthropic's [Rattle](https://github.com/anthropics/rattle)) down to the sBPF bytes that run onchain.
 
-Funds sit in an account that only a hash-based (Winternitz) one-time signature can move. Hash-based signatures stay secure against quantum computers, because they rely only on SHA-256.
+Funds sit in a program-owned account. Only a Winternitz one-time signature (WOTS) can move them, and a WOTS signature uses nothing but SHA-256. A quantum computer does not break it the way it breaks ed25519.
 
-**Status: work in progress, experimental, unaudited.** Do not hold real funds in it.
+**Status: experimental and unaudited. Do not hold real funds in it.** The proofs are complete for the rules listed below. Each rule rests on the trusted base listed further down, and the cryptography itself is not proved.
 
-## How it is built
+Coldrattle is built on [svm-antt](https://github.com/aeyakovenko/svm-antt) by toly (Anatoly Yakovenko). svm-antt supplies the sBPF v3 machine model, the handler language `Prog`, its compiler to sBPF, the proof that the compiler is correct, and the ELF writer. Coldrattle adds one statement, `sha`, together with the proof that its compiled code is correct. It then writes the vault in that language and proves the vault's rules. svm-antt is used unmodified, pinned at `4011cc5b4ac378bac4e167ef31785d77158c153c`.
 
-Coldrattle is written in the handler language `Prog` of [svm-antt](https://github.com/aeyakovenko/svm-antt), whose compiler to sBPF v3 is proved correct (`compile-ok`). Coldrattle adds what a hash-based vault needs on top of it, and proves the vault's own rules.
+## How a vault works
 
-## Check the proofs
+| step | who | what |
+|---|---|---|
+| create | anyone | a System `create_account` of 48 bytes, owned by the Coldrattle program, at a fresh address |
+| init (op 0) | the vault address, signing once | stores the magic `coldvlt1`, counter 0 and the first commitment (32 bytes) |
+| deposit | anyone | a plain System transfer to the vault |
+| spend (op 1) | anyone holding a valid WOTS signature | moves `amount` lamports to the recipient, stores the next commitment, counter + 1 |
 
-Every push runs `antt check` on GitHub Actions against pinned commits of Rattle and svm-antt (see `.github/workflows/check.yml`).
+Vault data (48 bytes): `[0,8)` magic, `[8,16)` counter (u64 LE), `[16,48)` commitment.
+
+Spend instruction: accounts `[vault (writable), recipient (writable)]`. Data, 857 bytes: `1 ‖ amount (u64) ‖ next commitment (32) ‖ signature (34 × 24)`. A spend transaction is 1,133 bytes, under the 1,232-byte limit.
+
+The ed25519 key of the vault address is used once, for init. After that it has no power: the account is owned by the program, and the program refuses a second init (rule d).
+
+### The signature scheme
+
+These are the definitions in `src/Wots.antt`. `tools/wots.py` is a second, independent implementation in Python:
+
+* chain step: `F(vk, tw, x) = SHA-256(vk ‖ tw ‖ x)[:24]`. Here `vk` is the vault address and `tw` is a u64 tweak `(c·2^16 + 256·i + j) mod 2^64`, built from counter `c`, chain `i` and step `j`.
+* message: `SHA-256("coldrat1" ‖ vault ‖ recipient ‖ amount ‖ next commitment ‖ counter)`.
+* 34 chains of 255 steps (w = 256): the 32 digest bytes plus a 2-byte checksum `Σ(255 − byte)`.
+* commitment: `A_34`, where `A_0 = 0` and `A_{i+1} = SHA-256(end_i ‖ A_i)`.
+
+**Each key signs once.** The program forces a new commitment on every spend (error 13 if it is unchanged), and the signed message includes the counter. It cannot see the signer's seed. A wallet must never sign two different messages at the same counter, for example re-signing with another amount after a dropped transaction. If it does, it leaks key material.
+
+## What is proved
+
+Every theorem below is admitted by `antt check` with no holes and no axioms. The check runs on every push (`.github/workflows/check.yml`). Statements are about `runC S e vault db`, the result of the vault program on instruction `e.ix` and accounts `db`. The rules also assume that account keys are below 2^256 and balances below 2^64 (`KeysOk`, `LamOk`); in `coldrattle` both follow from svm-antt's `WfX` and lamport hypotheses:
+
+| rule | theorem | in plain words |
+|---|---|---|
+| bytes | `cold.Cert.coldrattle` | The sBPF code `compileC vault` (the `.text` of the deployed file) halts on every instruction and account set that meets svm-antt's hypotheses. It either returns 0 with exactly the accounts `runC` computes, and those obey the rules below, or it returns the error code that `runC` returns. |
+| a | `cold.Rules.rule-a-signature` | A spend succeeds only if `wotsOk` accepts the signature, against the stored commitment, on exactly (vault, recipient, amount, next commitment, counter). |
+| b | `cold.Rules.rule-b-effects` | On success the vault loses exactly `amount` lamports and the recipient gains exactly `amount`. The vault's data becomes `counter + 1` and the next commitment, and its owner stays. The recipient's data and owner stay. Every other account is unchanged. |
+| c | `cold.Rules.rule-c-failure` | A failed run changes nothing: the runtime's commit, `svm.Account.outcome`, keeps the accounts. |
+| d | `cold.Rules.rule-d-no-reinit`, `rule-d-spend-needs-init` | A success on an initialized vault was a spend, never an init. A spend needs an initialized vault. |
+| e | `cold.Rules.rule-e-counter` | A spend raises the counter by exactly 1 and stores a commitment different from the old one. |
+| f | `cold.Rules.rule-f-spend`, `rule-f-init` | A spend conserves lamports: the vault's loss equals the recipient's gain, and the vault keeps at least the rent-exempt minimum. An init moves no lamports. |
+
+Behind them:
+
+* `cold.Rules.vault-ok`: any success is an init (`InitOk`: every check passed, `db' = Inited e db`) or a spend (`SpendOk`: every check passed, the signature verified, `db' = Spent …`).
+* `cold.Spend.verify-ok`: the 34-chain verifier computes `wotsPk` of the spec (`cold.Fold.phases`) and compares it with the stored commitment. `cold.Spend.msg-ok` shows the digest it runs on is `Wots.msg`.
+* `cold.CompileC.compileC-ok`: the compiler from CProg (svm-antt's `Prog` plus `sha`) to sBPF is correct. It builds on svm-antt's `cp-ok` and adds `cold.ShaBlock.cp-sha` for the `sol_sha256` call and `cold.CorrectC.cpc-loop` for loops over CProg bodies.
+
+## What is trusted
+
+| part | what is trusted |
+|---|---|
+| AnTT kernel | the proof checker |
+| svm-antt's model | the sBPF v3 semantics, the loader's input image (`Serial.image`), the input-region permissions, the runtime commit (`outcome`), and the ELF writer (the theorem is over the instruction list; svm-antt tests its ELFs with LiteSVM, and so does Coldrattle) |
+| `WfX`, lamports < 2^64, `CfgOk`, `HostOk` | svm-antt's hypotheses on the loaded program and the host, as in svm-antt |
+| `HostSha` (`src/ShaBlock.antt`) | Coldrattle's one added hypothesis: the `sol_sha256` syscall, called the way the compiled code calls it, returns 0 and writes `S.h` of the slice at the given address, changing nothing else |
+| `S : Sha` | SHA-256 is an abstract function; the proofs use only that its output is below 2^256 |
+| cryptography | not proved: WOTS security, SHA-256 preimage and collision resistance |
+| post-checks | Agave checks after the program exits (balance, debits from owned writable accounts, credits to writable ones) are not in the theorem; rules b and f show the vault's single lamport move meets them |
+
+## Numbers
+
+| | |
+|---|---|
+| program | `coldrattle.so`, 81,120 bytes, strict sBPF v3; sha256 `d7336a3f4ef8836594ceeb8c65cec2e9fa9f86a70971b2a7001049f616b9c6e4` |
+| spend transaction | 1,133 bytes (legacy), 857 bytes of instruction data |
+| compute, spend | `134 × hashes + 149,888` CU, which fits the four measured spends exactly |
+| hashes per spend | `255 × (⌊S / 256⌋ + 2)`, `S = Σ(255 − byte)` over the 32 digest bytes, `S ≤ 8,160` |
+| worst case | 8,415 hashes → **1,277,498 CU**, under the 1,400,000 maximum; the client must request it with `SetComputeUnitLimit` |
+| typical | `S` averages 4,080: about 4,080–5,100 hashes, 0.70–0.83 M CU |
+| failures | a bad signature runs the full verify, so it costs the same as a spend with that digest (same bound); every other refusal costs under 500 CU |
+
+The worst-case bound comes from the code, not from a sample: every one of the 34 × 255 chain iterations runs, and only the number that hash varies. It is never measured directly, because a digest with `S ≥ 7,936` cannot be ground out.
+
+The proof library: 16 modules, about 2,200 lines of AnTT, 217 declarations.
+
+## Tests
+
+`.github/workflows/build.yml` builds the ELF from the proved source with `antt nf` (`tools/emit`) and prints its sha256. It then runs 24 LiteSVM steps (`tools/harness`, Rust) with signatures from `tools/wots.py`: init, re-init, deposits, valid spends, flipped bits, a changed amount, recipient or next commitment, replays, an old key, a non-vault account, the rent floor, wrong lengths. Every step must give the exact expected result.
+
+## Check it yourself
+
+Nothing needs to run locally. The two workflows pin Rattle (`3237c149…`) and svm-antt (`4011cc5b…`), build `antt`, and run:
+
+```
+antt check --no-cache --goals src            # every theorem
+antt nf --whole src/Elf.antt coldElf         # the deployable bytes
+```
+
+## Layout
+
+| path | what |
+|---|---|
+| `src/Lang.antt` | CProg: svm-antt's `Prog` plus `sha`, its semantics `execC`, its compiler `compileC` |
+| `src/ShaBlock.antt`, `CorrectC.antt`, `CompileC.antt` | the compiler proof |
+| `src/Wots.antt` | the signature scheme (the spec) |
+| `src/Vault.antt` | the vault program |
+| `src/Chain.antt`, `Block.antt`, `Verify.antt`, `Fold.antt` | the verifier computes the spec's public key |
+| `src/Inv.antt`, `Spend.antt`, `Rules.antt` | what a successful run implies; the rules |
+| `src/Cert.antt` | the bytes-level certificate |
+| `src/Elf.antt` | the deployable file |
+| `tools/` | ELF emitter, WOTS reference (Python), LiteSVM harness (Rust) |
+
+## Credits
+
+* svm-antt by toly: the machine model, `Prog`, the compiler and its proof, the ELF writer, and the LiteSVM harness this one starts from.
+* Rattle and AnTT by Anthropic: the language and the proof checker.
 
 ## License
 
