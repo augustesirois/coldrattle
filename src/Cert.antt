@@ -1,0 +1,31 @@
+-- THE CERTIFICATE. The sBPF code `compileC vault` (the text of cold.Elf.coldElf, the deployed file),
+-- started on any instruction and accounts, halts; it either returns 0 with the accounts the vault
+-- program computes, and those obey cold.Rules, or returns an error code (and the runtime keeps the
+-- accounts: cold.Rules.rule-c-failure).
+--
+-- Trusted, as hypotheses: WfX / lamports < 2^64 / CfgOk / HostOk (svm-antt's model of the loader and
+-- the runtime), HostSha (the sol_sha256 syscall computes S.h, cold.ShaBlock), and S itself: SHA-256 is
+-- an abstract function, only its output size is used.
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌
+from svm.Account use Db, ok, err
+from svm.Serial use image
+from svm.Runtime.Pda use Sha
+from svm.sBPF.Isa use Cfg, St, halted, U64
+from cold.Lang use compileC, runC
+from cold.ShaBlock use HostSha
+from cold.CompileC use compileC-ok
+from cold.Vault use vault, vault-wf
+from cold.Rules use Outcome, vault-ok, either
+
+pub coldrattle : (S : Sha) (X : svm.sBPF.Sim.Ctx) (C : Cfg) → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
+  → svm.sBPF.Correct.CfgOk X C → svm.sBPF.CorrectP.HostOk X C → HostSha S C → C.code ≡ compileC vault
+  → (t : St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (image X.ix X.db0)) t × (t.stat ≡ halted)
+    × (((db' : Db) × (runC S (svm.sBPF.Sim.envOf X) vault X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ image X.ix db')
+          × Outcome S (svm.sBPF.Sim.envOf X) X.db0 db')
+       ⊎ (runC S (svm.sBPF.Sim.envOf X) vault X.db0 ≡ err (t.regs 0)))
+coldrattle S X C wx lam co ho hs ec =
+  let r = compileC-ok S X C vault wx lam co ho hs vault-wf ec in
+  (r.0, r.1, r.2,
+   either (λ x. inl (x.0, x.1, x.2, x.3, vault-ok S (svm.sBPF.Sim.envOf X) X.db0 x.0 wx.2 x.1)) (λ x. inr x) r.3)
