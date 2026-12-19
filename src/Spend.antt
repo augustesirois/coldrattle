@@ -6,17 +6,19 @@ from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use rd
 from svm.Account use Db, Res, ok, err, bind, key, nAccs, ixLen, fld, isWritable
-from svm.sBPF.Isa use wsub
+from svm.sBPF.Isa use wsub, wadd
+from svm.Bytes use le
+from svm.Account use put, upd
 from svm.sBPF.Prog use Env, Loc, PS, setL, Val, Op, ev, kref, binop, b2n, ceq, cne, cle
 from cold.Lang use CProg, execC
 from cold.Vault use checksP, MAGIC, RENT, UMAX
-from cold.Lang use K64
-from cold.Vault use verifyP
-from cold.Wots use wotsPk, K256
+from cold.Lang use K64, set4, w0, w1, w2, w3
+from cold.Vault use verifyP, msgP, effectsP
+from cold.Wots use wotsPk, K256, msg, TAG
 from cold.Block use Pre, regOf, aOf, W4
 from cold.Verify use blocks-ok, sumR, sumR-le, foldR, foldR-lt
 from cold.Fold use sgOf, phases, kw-sum
-from cold.Inv use pstep, ev-kw, gstep, sstep, nil-ok, ev-bin, ev-lit, ev-loc, ev-ixlen, ev-nacc, ev-ixd, ev-dat, ev-dlen, ev-lam, ev-writable,
+from cold.Inv use pstep, pstep2, seqs-ok, ok-inj, wfld-ok, wkey-ok, wlam-ok, ev-kw, gstep, sstep, nil-ok, ev-bin, ev-lit, ev-loc, ev-ixlen, ev-nacc, ev-ixd, ev-dat, ev-dlen, ev-lam, ev-writable,
   ev-keq, kref-key, kref-owner, kref-prog, kref-fld, kref-ixd, ceq-t, cne-t, cle-t, b2n-nz, b2n-z
 
 -- a comparison guard that passed
@@ -189,3 +191,93 @@ verify-ok S e db L t eix kl w ml h =
   let fin = nil-ok S e _ t g4.3 in
   let wd = svm.sBPF.Words.rd32-words (db (key e.ix 0)).bytes 16 in
   (ap (λ v. wotsPk S v (L 5) M (sgOf e)) (sym vke) ∙ sym pk ∙ omega (q1, q2, q3, q4, wd), ap (λ u. u.0) fin)
+
+-- ==== THE MESSAGE ====
+-- the digest the verifier runs on is cold.Wots.msg of (vault, recipient, amount, next commitment, counter)
+pub msg-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (L : Loc) (t : PS) → key e.ix 0 < K256 → key e.ix 1 < K256
+  → execC S e msgP (db, L) ≡ ok t
+  → (t.0 ≡ db) × (regOf t.1 ≡ msg S (key e.ix 0) (key e.ix 1) (L 6) (rd 32 e.ix.ixd 9) (L 5)) × W4 t.1 0
+unfolding setL execC cold.Lang.vals
+msg-ok S e db L t k0 k1 h =
+  let s1 = sstep S e _ _ _ _ _ h in
+  let s2 = sstep S e _ _ _ _ _ s1.2 in
+  let s3 = sstep S e _ _ _ _ _ s2.2 in
+  let s4 = sstep S e _ _ _ _ _ s3.2 in
+  let s5 = sstep S e _ _ _ _ _ s4.2 in
+  let s6 = sstep S e _ _ _ _ _ s5.2 in
+  let s7 = sstep S e _ _ _ _ _ s6.2 in
+  let s8 = sstep S e _ _ _ _ _ s7.2 in
+  let s9 = sstep S e _ _ _ _ _ s8.2 in
+  let s10 = sstep S e _ _ _ _ _ s9.2 in
+  let s11 = sstep S e _ _ _ _ _ s10.2 in
+  let s12 = sstep S e _ _ _ _ _ s11.2 in
+  let s13 = sstep S e _ _ _ _ _ s12.2 in
+  let s14 = sstep S e _ _ _ _ _ s13.2 in
+  let s15 = sstep S e _ _ _ _ _ s14.2 in
+  let e1 : s1.0 ≡ TAG = ev-lit e db _ _ s1.0 s1.1 in
+  let e2 = (ev-kw e db _ 0 0 s2.0 s2.1).1 in
+  let e3 = (ev-kw e db _ 0 1 s3.0 s3.1).1 in
+  let e4 = (ev-kw e db _ 0 2 s4.0 s4.1).1 in
+  let e5 = (ev-kw e db _ 0 3 s5.0 s5.1).1 in
+  let e6 = (ev-kw e db _ 1 0 s6.0 s6.1).1 in
+  let e7 = (ev-kw e db _ 1 1 s7.0 s7.1).1 in
+  let e8 = (ev-kw e db _ 1 2 s8.0 s8.1).1 in
+  let e9 = (ev-kw e db _ 1 3 s9.0 s9.1).1 in
+  let e10 : s10.0 ≡ L 6 = ev-loc e db _ 6 s10.0 s10.1 in
+  let e11 : s11.0 ≡ rd 8 e.ix.ixd 9 = (ev-ixd e db _ 8 _ s11.0 s11.1).1 in
+  let e12 : s12.0 ≡ rd 8 e.ix.ixd 17 = (ev-ixd e db _ 8 _ s12.0 s12.1).1 in
+  let e13 : s13.0 ≡ rd 8 e.ix.ixd 25 = (ev-ixd e db _ 8 _ s13.0 s13.1).1 in
+  let e14 : s14.0 ≡ rd 8 e.ix.ixd 33 = (ev-ixd e db _ 8 _ s14.0 s14.1).1 in
+  let e15 : s15.0 ≡ L 5 = ev-loc e db _ 5 s15.0 s15.1 in
+  let nx : rd 32 e.ix.ixd 9 ≡ rd 8 e.ix.ixd 9 + K64 * (rd 8 e.ix.ixd 17 + K64 * (rd 8 e.ix.ixd 25 + K64 * rd 8 e.ix.ixd 33)) =
+    svm.sBPF.Words.rd32-words e.ix.ixd 9 in
+  let L15 = setL (setL (setL (setL (setL (setL (setL (setL (setL (setL (setL (setL (setL (setL (setL L
+              40 s1.0) 41 s2.0) 42 s3.0) 43 s4.0) 44 s5.0) 45 s6.0) 46 s7.0) 47 s8.0) 48 s9.0) 49 s10.0) 50 s11.0) 51 s12.0) 52 s13.0)
+              53 s14.0) 54 s15.0 in
+  let H = S.h (le 120 (cold.Lang.vals L15 40 15)) in
+  let a = seqs-ok S e _ _ _ t s15.2 in
+  let tq : t ≡ (db, set4 L15 0 H) = nil-ok S e _ t a.2 ∙ sym (ok-inj _ _ a.1) in
+  let vq : cold.Lang.vals L15 40 15 ≡ TAG + K64 * (key e.ix 0 + K256 * (key e.ix 1 + K256 * (L 6 + K64 * (rd 32 e.ix.ixd 9 + K256 * L 5)))) =
+    omega (e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, e13, e14, e15, nx, kw-sum (key e.ix 0) k0, kw-sum (key e.ix 1) k1) in
+  let rq : regOf (set4 L15 0 H) ≡ msg S (key e.ix 0) (key e.ix 1) (L 6) (rd 32 e.ix.ixd 9) (L 5) =
+    sym (cold.ShaBlock.radix-words H (S.lt _)) ∙ ap (λ v. S.h (le 120 v)) vq in
+  (ap (λ u. u.0) tq, ap (λ u. regOf u.1) tq ∙ rq,
+   std.Path.subst (λ u. W4 u.1 0) (sym tq) (omega, omega, omega, omega))
+
+-- ==== THE EFFECTS ====
+abbrev pub setLam : Db → ℕ → ℕ → Db
+setLam db k v = upd db k (record (db k) { lamports = v })
+
+-- the accounts after a spend of `a` lamports from a vault at counter c with balances l0, l1
+abbrev pub Spent : Env → Db → ℕ → ℕ → ℕ → ℕ → Db
+Spent e db c a l0 l1 =
+  setLam (setLam (put 32 (put 8 db (key e.ix 0) 8 (wadd c 1)) (key e.ix 0) 16 (rd 32 e.ix.ixd 9)) (key e.ix 0) (wsub l0 a))
+    (key e.ix 1) (wadd l1 a)
+
+pub effects-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (L : Loc) (r : PS) → execC S e effectsP (db, L) ≡ ok r
+  → r.0 ≡ Spent e db (L 5) (L 6) (L 7) (L 8)
+unfolding svm.sBPF.Prog.binop
+effects-ok S e db L r h =
+  let d1 = put 8 db (key e.ix 0) 8 (wadd (L 5) 1) in
+  let h1 = pstep2 S e _ _ _ r h (d1, L) (λ t ht.
+    let w = wfld-ok S e 0 8 8 _ _ t ht in
+    let i = ev-bin e db L _ _ _ w.0 w.1 in
+    let x : w.0 ≡ wadd (L 5) 1 = i.4 ∙ ap (λ a. wadd a i.1) (ev-loc e db L 5 i.0 i.2) ∙ ap (λ b. wadd (L 5) b) (ev-lit e db L 1 i.1 i.3) in
+    w.2 ∙ ap (λ v. (put 8 db (key e.ix 0) 8 v, L)) x) in
+  let d2 = put 32 d1 (key e.ix 0) 16 (rd 32 e.ix.ixd 9) in
+  let h2 = pstep2 S e _ _ _ r h1 (d2, L) (λ t ht.
+    let w = wkey-ok S e 0 16 _ _ t ht in
+    w.2 ∙ ap (λ v. (put 32 d1 (key e.ix 0) 16 v, L)) (kref-ixd e d1 9 w.0 w.1).1) in
+  let d3 = setLam d2 (key e.ix 0) (wsub (L 7) (L 6)) in
+  let h3 = pstep2 S e _ _ _ r h2 (d3, L) (λ t ht.
+    let w = wlam-ok S e 0 _ _ t ht in
+    let i = ev-bin e d2 L _ _ _ w.0 w.1 in
+    let x : w.0 ≡ wsub (L 7) (L 6) = i.4 ∙ ap (λ a. wsub a i.1) (ev-loc e d2 L 7 i.0 i.2) ∙ ap (λ b. wsub (L 7) b) (ev-loc e d2 L 6 i.1 i.3) in
+    w.2 ∙ ap (λ v. (setLam d2 (key e.ix 0) v, L)) x) in
+  let d4 = setLam d3 (key e.ix 1) (wadd (L 8) (L 6)) in
+  let h4 = pstep2 S e _ _ _ r h3 (d4, L) (λ t ht.
+    let w = wlam-ok S e 1 _ _ t ht in
+    let i = ev-bin e d3 L _ _ _ w.0 w.1 in
+    let x : w.0 ≡ wadd (L 8) (L 6) = i.4 ∙ ap (λ a. wadd a i.1) (ev-loc e d3 L 8 i.0 i.2) ∙ ap (λ b. wadd (L 8) b) (ev-loc e d3 L 6 i.1 i.3) in
+    w.2 ∙ ap (λ v. (setLam d3 (key e.ix 1) v, L)) x) in
+  ap (λ u. u.0) (nil-ok S e _ r h4)
