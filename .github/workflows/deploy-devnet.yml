@@ -83,6 +83,13 @@ jobs:
           BIN="$HOME/.local/share/solana/install/active_release/bin"
           echo "$BIN" >> "$GITHUB_PATH"
           "$BIN/solana" --version | grep -F " ${AGAVE_VERSION#v} "
+      - name: Does devnet run sBPF v3 programs?
+        run: |
+          set -o pipefail
+          solana feature status --display-all --url "$RPC" --output json > "$RUNNER_TEMP/features.json"
+          jq -r '.features[] | select(.description | test("sbpf|SBPF|SIMD-0189|SIMD-0178|SIMD-0179"; "")) | "\(.status)\t\(.id)\t\(.description)"' \
+            "$RUNNER_TEMP/features.json" | tee "$RUNNER_TEMP/v3.txt"
+          { echo "## sBPF features on devnet"; echo; echo '```'; cat "$RUNNER_TEMP/v3.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: The deploy key (runner only)
         env:
           DEPLOYER_KEYPAIR: ${{ secrets.DEVNET_DEPLOYER_KEYPAIR }}
