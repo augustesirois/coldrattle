@@ -1,0 +1,356 @@
+# Deploys the vault to Solana Edgenet (a test network that runs sBPF v3) and runs a live demo there:
+# create a vault, init it, deposit, spend with a WOTS signature, a refused replay, a second spend.
+# Manual runs only. Edgenet SOL comes from airdrops; no real funds are involved.
+#
+# - coldrattle.so is built from the proved source exactly as in build.yml, and its sha256 must equal
+#   the one in README.md.
+# - The deployer and fee payer is a throwaway ML-DSA-44 typed signer (SIMD-0759) made in the runner by
+#   curbline's typedsigner (pinned commit). Its keystore lives in $RUNNER_TEMP only, is never printed
+#   or uploaded, and is deleted at the end. The deploy itself is paid and signed by that key.
+# - upgrade_authority: a PUBLIC address that receives the upgrade authority (type it twice). Empty:
+#   the throwaway key stays the authority and is deleted, so the program can never be upgraded.
+# - program_id: leave empty to deploy a new program; give an existing deployment to only verify it
+#   and run the demo again.
+# Every ${{ }} input is passed through env:, never pasted into a run script.
+name: deploy-edgenet
+on:
+  workflow_dispatch:
+    inputs:
+      upgrade_authority:
+        description: "PUBLIC base58 address that receives the upgrade authority (empty: none, the program is frozen)"
+        required: false
+        default: ""
+        type: string
+      upgrade_authority_confirm:
+        description: "the same value again"
+        required: false
+        default: ""
+        type: string
+      program_id:
+        description: "existing Edgenet deployment to verify and demo again (empty: deploy a new program)"
+        required: false
+        default: ""
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: deploy-edgenet
+  cancel-in-progress: false
+env:
+  RATTLE_COMMIT: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+  SVM_ANTT_COMMIT: 4011cc5b4ac378bac4e167ef31785d77158c153c
+  CURBLINE_REPO: augustesirois/curbline
+  CURBLINE_COMMIT: 85f9c037dffae121890f980f45641b69f59f33c5
+  RPC: https://edgenet.solana.com
+  # program id = createWithSeed(deployer, SEED, loader v3); buffers use "<seed>-buf-N"
+  SEED: coldrattle
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check the inputs
+        env:
+          AUTH: ${{ inputs.upgrade_authority }}
+          AUTH_CONFIRM: ${{ inputs.upgrade_authority_confirm }}
+          PROGRAM_ID_IN: ${{ inputs.program_id }}
+        run: |
+          b58='^[1-9A-HJ-NP-Za-km-z]{32,44}$'
+          [ "$AUTH" = "$AUTH_CONFIRM" ] || { echo "upgrade_authority and upgrade_authority_confirm differ" >&2; exit 1; }
+          if [ -n "$AUTH" ]; then
+            [[ "$AUTH" =~ $b58 ]] && [ "$AUTH" != "11111111111111111111111111111111" ] || { echo "upgrade_authority is not a base58 address" >&2; exit 1; }
+          fi
+          if [ -n "$PROGRAM_ID_IN" ] && ! [[ "$PROGRAM_ID_IN" =~ $b58 ]]; then
+            echo "program_id is not a base58 address" >&2; exit 1
+          fi
+          { echo "AUTH=$AUTH"; echo "PROGRAM_ID_IN=$PROGRAM_ID_IN"; } >> "$GITHUB_ENV"
+          echo "upgrade authority: ${AUTH:-none (throwaway key, frozen)}; program: ${PROGRAM_ID_IN:-new}"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: coldrattle
+          persist-credentials: false
+
+      - name: Check out Rattle (AnTT only) at the pinned commit
+        run: |
+          git init -q rattle-src && cd rattle-src
+          git remote add origin https://github.com/anthropics/rattle.git
+          git sparse-checkout set antt rattle/antt
+          git fetch -q --depth 1 origin "$RATTLE_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$RATTLE_COMMIT"
+      - name: Check out svm-antt at the pinned commit
+        run: |
+          git init -q svm-antt && cd svm-antt
+          git remote add origin https://github.com/aeyakovenko/svm-antt.git
+          git fetch -q --depth 1 origin "$SVM_ANTT_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SVM_ANTT_COMMIT"
+      - name: Cache the AnTT build
+        id: cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: rattle-src/antt/target/release
+          key: antt-${{ env.RATTLE_COMMIT }}-${{ runner.os }}-v1
+      - name: Build AnTT
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: rattle-src/antt
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release -p antt -p antt-core
+      - name: Emit the vault ELF from the source and check its sha256 against README.md
+        working-directory: coldrattle
+        run: |
+          export ANTT="$GITHUB_WORKSPACE/rattle-src/antt/target/release/antt"
+          export ANTT_CACHE_DIR="$RUNNER_TEMP/antt-cache"
+          SO="$RUNNER_TEMP/coldrattle.so"
+          python3 tools/emit "$SO"
+          SHA=$(sha256sum "$SO" | cut -d' ' -f1)
+          WANT=$(grep -oE 'sha256 `[0-9a-f]{64}`' README.md | head -1 | grep -oE '[0-9a-f]{64}')
+          echo "built $SHA, README $WANT"
+          [ -n "$WANT" ] && [ "$SHA" = "$WANT" ] || { echo "the built ELF's sha256 is not the one in README.md" >&2; exit 1; }
+          { echo "SO=$SO"; echo "ELF_SHA256=$SHA"; echo "ELF_BYTES=$(stat -c %s "$SO")"; } >> "$GITHUB_ENV"
+
+      - name: Check out curbline (typedsigner) at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.CURBLINE_REPO }}
+          ref: ${{ env.CURBLINE_COMMIT }}
+          path: curbline
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Build typedsigner
+        working-directory: curbline
+        run: |
+          test "$(git rev-parse HEAD)" = "$CURBLINE_COMMIT"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build -w packages/typedsigner
+          {
+            echo "TS=node $GITHUB_WORKSPACE/curbline/packages/typedsigner/dist/cli.js"
+            echo "TYPEDSIGNER=$GITHUB_WORKSPACE/curbline/packages/typedsigner/dist/index.js"
+          } >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/lib.sh" <<'EOF'
+          b58() { [[ "$1" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "not a base58 address: $1" >&2; return 1; }; }
+          # retry <attempts> <cmd...>: back off on Edgenet RPC hiccups
+          retry() {
+            local n=$1 i=1; shift
+            until "$@"; do
+              if [ "$i" -ge "$n" ]; then echo "giving up after $n attempts: $*" >&2; return 1; fi
+              echo "attempt $i failed, retrying in $((i * 10))s" >&2; sleep $((i * 10)); i=$((i + 1))
+            done
+          }
+          lamports() { $TS balance "$1" --url "$RPC" | jq -r '.sol' | python3 -c 'import sys,decimal;print(int(decimal.Decimal(sys.stdin.read().strip())*10**9))'; }
+          # fund <address> <min lamports>: airdrop until the balance reaches the minimum
+          fund() {
+            local have; have=$(retry 5 lamports "$1")
+            while [ "$have" -lt "$2" ]; do
+              local sol=$(( ($2 - have) / 1000000000 + 1 ))
+              retry 5 $TS airdrop "$1" "$sol" --url "$RPC" > /dev/null
+              have=$(retry 5 lamports "$1")
+            done
+            echo "balance of $1: $have lamports"
+          }
+          EOF
+          if [ -n "$AUTH" ]; then
+            # the authority must decode to 32 bytes (nothing is sent)
+            node packages/typedsigner/dist/cli.js program-id --base "$AUTH" > /dev/null
+          fi
+
+      - name: Throwaway ML-DSA-44 key (runner only) and the program ID
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          KEYS="$RUNNER_TEMP/keys"
+          mkdir -m 700 "$KEYS"
+          # plaintext keystore in $RUNNER_TEMP only: keygen prints the address, never the seed
+          $TS keygen --plaintext --label coldrattle-edgenet --out "$KEYS/payer.json" 2> /dev/null > /dev/null
+          PAYER=$($TS address "$KEYS/payer.json" | jq -r .address)
+          b58 "$PAYER"
+          if [ -n "$PROGRAM_ID_IN" ]; then
+            PROGRAM_ID="$PROGRAM_ID_IN"
+          else
+            PROGRAM_ID=$($TS program-id --payer "$KEYS/payer.json" --seed "$SEED" | jq -r .programId)
+          fi
+          b58 "$PROGRAM_ID"
+          { echo "KEYS=$KEYS"; echo "PAYER=$PAYER"; echo "PROGRAM_ID=$PROGRAM_ID"; } >> "$GITHUB_ENV"
+          echo "ML-DSA-44 payer $PAYER, program $PROGRAM_ID"
+
+      - name: Fund the payer (Edgenet airdrop)
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          # deploy: buffer + ProgramData (2x the ELF) + program account rent, plus fees;
+          # demo: vault rent + 5 SOL deposit + fees
+          fund "$PAYER" $(( (3 * ELF_BYTES + 2048) * 6960 + 8000000000 ))
+          echo "PAYER_FUNDED=$(lamports "$PAYER")" >> "$GITHUB_ENV"
+
+      - name: Deploy with typedsigner (v2 transactions, signed by the ML-DSA key)
+        if: env.PROGRAM_ID_IN == ''
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          landed() {
+            # a deploy whose confirmation timed out may still have landed: accept it only if the
+            # onchain ELF is ours and the throwaway key holds the authority
+            $TS program-info "$PROGRAM_ID" --url "$RPC" > "$RUNNER_TEMP/info.json" 2> /dev/null || return 1
+            [ "$(jq -r .elfSha256 "$RUNNER_TEMP/info.json")" = "$ELF_SHA256" ] && [ "$(jq -r .upgradeAuthority "$RUNNER_TEMP/info.json")" = "$PAYER" ]
+          }
+          for i in 1 2 3 4; do
+            if $TS --allow-plaintext deploy "$SO" --payer "$KEYS/payer.json" --seed "$SEED" --url "$RPC" > "$RUNNER_TEMP/deploy.json" 2> >(tee -a "$RUNNER_TEMP/deploy.log" >&2); then
+              break
+            fi
+            if retry 3 landed; then
+              echo "deploy attempt $i reported an error but the program is onchain with our ELF" >&2
+              grep -oE ' [0-9a-f]{64}$' "$RUNNER_TEMP/deploy.log" | tr -d ' ' | jq -R . | jq -s --arg id "$PROGRAM_ID" --arg sha "$ELF_SHA256" \
+                '{programId: $id, elfSha256: $sha, txids: ., note: "landed after a confirmation timeout; txids are every txid in the progress log"}' > "$RUNNER_TEMP/deploy.json"
+              break
+            fi
+            if [ "$i" -eq 4 ]; then echo "deploy failed 4 times" >&2; exit 1; fi
+            echo "deploy attempt $i failed, retrying in $((i * 20))s" >&2
+            sleep $((i * 20))
+            fund "$PAYER" $(( (3 * ELF_BYTES + 2048) * 6960 + 8000000000 ))
+          done
+          test "$(jq -r .programId "$RUNNER_TEMP/deploy.json")" = "$PROGRAM_ID"
+          test "$(jq -r .elfSha256 "$RUNNER_TEMP/deploy.json")" = "$ELF_SHA256"
+          jq '{programId, programData, elfSha256, programIdMode, txids: (.txids | length)}' "$RUNNER_TEMP/deploy.json"
+
+      - name: Hand over the upgrade authority
+        if: env.PROGRAM_ID_IN == '' && env.AUTH != ''
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          done_already() {
+            $TS program-info "$PROGRAM_ID" --url "$RPC" > "$RUNNER_TEMP/info.json" 2> /dev/null || return 1
+            [ "$(jq -r .upgradeAuthority "$RUNNER_TEMP/info.json")" = "$AUTH" ]
+          }
+          for i in 1 2 3 4; do
+            # the new authority's key is offline, so it cannot co-sign SetAuthorityChecked
+            if $TS --allow-plaintext set-authority --program "$PROGRAM_ID" --authority "$KEYS/payer.json" \
+                 --new "$AUTH" --skip-new-authority-signer-check --url "$RPC" > "$RUNNER_TEMP/authority.json"; then
+              break
+            fi
+            if retry 3 done_already; then
+              echo "set-authority attempt $i reported an error but the authority is already $AUTH" >&2
+              jq -n '{txid: null, note: "landed after a confirmation timeout; txid not captured"}' > "$RUNNER_TEMP/authority.json"
+              break
+            fi
+            if [ "$i" -eq 4 ]; then echo "set-authority failed 4 times" >&2; exit 1; fi
+            sleep $((i * 15))
+          done
+          cat "$RUNNER_TEMP/authority.json"
+
+      - name: Verify onchain (program-info, and the raw ProgramData bytes against the local build)
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          retry 5 $TS program-info "$PROGRAM_ID" --url "$RPC" > "$RUNNER_TEMP/info.json"
+          INFO="$RUNNER_TEMP/info.json"
+          cat "$INFO"
+          if [ -n "$PROGRAM_ID_IN" ]; then
+            WANT_AUTH=$(jq -r '.upgradeAuthority // "null"' "$INFO")   # existing deployment: report it as it is
+          elif [ -n "$AUTH" ]; then
+            WANT_AUTH="$AUTH"
+          else
+            WANT_AUTH="$PAYER"
+          fi
+          test "$(jq -r .executable "$INFO")" = "true"
+          test "$(jq -r '.upgradeAuthority // "null"' "$INFO")" = "$WANT_AUTH" || { echo "onchain authority is not $WANT_AUTH" >&2; exit 1; }
+          test "$(jq -r .elfSha256 "$INFO")" = "$ELF_SHA256" || { echo "program-info sha256 differs from the build" >&2; exit 1; }
+          # independent check: fetch ProgramData, strip the 45-byte header (u32 tag 3, u64 slot,
+          # Option<Pubkey> authority), and compare the first ELF_BYTES with the local file; the rest
+          # must be the zero padding up to maxDataLen
+          PD=$(jq -r .programData "$INFO")
+          b58 "$PD"
+          retry 5 curl -sSf "$RPC" -H 'content-type: application/json' \
+            -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getAccountInfo\",\"params\":[\"$PD\",{\"encoding\":\"base64\",\"commitment\":\"confirmed\"}]}" \
+            > "$RUNNER_TEMP/pd.json"
+          jq -r '.result.value.data[0]' "$RUNNER_TEMP/pd.json" | base64 -d > "$RUNNER_TEMP/pd.bin"
+          python3 - "$RUNNER_TEMP/pd.bin" "$SO" > "$RUNNER_TEMP/pdcheck.json" <<'EOF'
+          import hashlib, json, struct, sys
+          pd = open(sys.argv[1], "rb").read()
+          so = open(sys.argv[2], "rb").read()
+          tag, slot = struct.unpack_from("<IQ", pd, 0)
+          assert tag == 3, f"ProgramData tag {tag}, expected 3"
+          tail = pd[45:]
+          n = len(so)
+          out = {
+              "programDataBytes": len(pd),
+              "slot": slot,
+              "hasAuthority": pd[12] == 1,
+              "onchainSha256": hashlib.sha256(tail[:n]).hexdigest(),
+              "localSha256": hashlib.sha256(so).hexdigest(),
+              "paddingBytes": len(tail) - n,
+              "nonzeroPadding": sum(1 for b in tail[n:] if b),
+          }
+          print(json.dumps(out))
+          assert out["onchainSha256"] == out["localSha256"], "onchain bytes differ from the local build"
+          assert out["nonzeroPadding"] == 0, "nonzero bytes after the program"
+          EOF
+          cat "$RUNNER_TEMP/pdcheck.json"
+
+      - name: Live demo (create, init, deposit, WOTS spend, refused replay, second spend)
+        working-directory: coldrattle
+        env:
+          PAYER_KS: ${{ runner.temp }}/keys/payer.json
+        run: |
+          source "$RUNNER_TEMP/lib.sh"
+          fund "$PAYER" 7000000000
+          PAYER="$PAYER_KS" WOTS=tools/wots.py OUT_JSON="$RUNNER_TEMP/demo.json" OUT_MD="$RUNNER_TEMP/demo.md" \
+            node tools/edgenet/demo.mjs
+
+      - name: Job summary
+        if: always()
+        run: |
+          INFO="$RUNNER_TEMP/info.json"
+          PDC="$RUNNER_TEMP/pdcheck.json"
+          RUN="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          {
+            echo "## Coldrattle on Edgenet"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| cluster | Edgenet (\`$RPC\`), a test network |"
+            echo "| program id | \`${PROGRAM_ID:-?}\` |"
+            if [ -f "$INFO" ]; then
+              echo "| ProgramData | \`$(jq -r .programData "$INFO")\` (maxDataLen $(jq -r .maxDataLen "$INFO")) |"
+              AUTH_NOW=$(jq -r '.upgradeAuthority // "none"' "$INFO")
+              if [ "$AUTH_NOW" = "${PAYER:-}" ]; then
+                echo "| upgrade authority | \`$AUTH_NOW\`: the throwaway key, deleted with this run, so the program is effectively frozen |"
+              else
+                echo "| upgrade authority | \`$AUTH_NOW\` |"
+              fi
+              echo "| last deploy slot | $(jq -r .lastDeploySlot "$INFO") |"
+            fi
+            echo "| deployer / payer | \`${PAYER:-?}\` (ML-DSA-44 typed signer, throwaway) |"
+            echo "| local .so sha256 | \`${ELF_SHA256:-?}\` (${ELF_BYTES:-?} bytes, equals README.md) |"
+            if [ -f "$PDC" ]; then
+              echo "| onchain sha256 (ProgramData after the 45-byte header, first ${ELF_BYTES} bytes) | \`$(jq -r .onchainSha256 "$PDC")\` |"
+              echo "| padding after the program | $(jq -r .paddingBytes "$PDC") bytes, $(jq -r .nonzeroPadding "$PDC") nonzero |"
+            fi
+            echo "| typedsigner | \`$CURBLINE_REPO@$CURBLINE_COMMIT\` |"
+            echo "| run | $RUN |"
+            echo
+            if [ -f "$RUNNER_TEMP/deploy.json" ]; then
+              echo "Deploy: $(jq '.txids | length' "$RUNNER_TEMP/deploy.json") v2 transactions, all signed by the ML-DSA-44 key."
+              echo
+              echo "<details><summary>deploy txids</summary>"
+              echo
+              jq -r '.txids[] | "- `" + . + "`"' "$RUNNER_TEMP/deploy.json"
+              echo "</details>"
+              echo
+            fi
+            if [ -f "$RUNNER_TEMP/authority.json" ]; then
+              echo "Authority hand-over (SetAuthority, unchecked): \`$(jq -r '.txid // "not captured"' "$RUNNER_TEMP/authority.json")\`"
+              echo
+            fi
+            [ -f "$RUNNER_TEMP/demo.md" ] && cat "$RUNNER_TEMP/demo.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ -f "$RUNNER_TEMP/demo.json" ] && cat "$RUNNER_TEMP/demo.json" || true
+
+      - name: Delete the throwaway keys
+        if: always()
+        run: |
+          if [ -n "${KEYS:-}" ] && [ -d "$KEYS" ]; then
+            find "$KEYS" -type f -exec shred -u {} +
+            rm -rf "$KEYS"
+          fi
