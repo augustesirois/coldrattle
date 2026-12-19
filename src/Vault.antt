@@ -73,11 +73,12 @@ abbrev pub E_BAD_SIG : ℕ
 E_BAD_SIG = 14
 
 -- ---- locals
---   0..3   message digest M (4 words)        4   checksum accumulator
---   5      counter   6 amount   7 vault lamports   8 recipient lamports
---   10     digit of the current chain        11  tweak base   12 step counter
+--   0..3   the digit register: the digest M, shifted right one byte per chain; then the checksum
+--   5      counter   6 amount   7 vault lamports   8 recipient lamports   9 checksum Σ(255 − digit)
+--   10     digit of the current chain   11 tweak base   12 step counter
+--   13     256 · chain index            14 offset of the chain's signature bytes (41 + 24 · chain)
 --   20..23 vault key (vk)   24 tweak   25..27 chain value   28 spill (4th word of a hash)
---   28..31 copy of A for the fold            32..35 A (the fold)
+--   28..31 copy of A for the fold       32..35 A (the fold)
 --   40..54 the 120 message bytes
 
 -- ---- helpers
@@ -92,37 +93,38 @@ unfoldable pub seqs : List CProg → CProg
 seqs [] = prim skip
 seqs (p ∷ ps) = cseq p (seqs ps)
 
--- digit i of the signed digits: byte i of M (locals 0..3), then of the checksum (local 4)
-abbrev pub digitV : ℕ → Val
-digitV i = cond (ltb i 32)
-  (bin omod (bin odiv (loc (i / 8)) (lit (256 ^ (i % 8)))) (lit 256))
-  (bin omod (bin odiv (loc 4) (lit (256 ^ (i - 32)))) (lit 256))
-
--- add 255 − digit to the checksum (message digits only)
-abbrev pub csumStep : ℕ → CProg
-csumStep i = cond (ltb i 32) (P (set 4 (bin oadd (loc 4) (bin osub (lit 255) (loc 10))))) (P skip)
-
 -- one step of a chain: if digit ≤ j then x := F(vk, tbase + j, x)
 abbrev pub stepC : CProg
 stepC = cite (bin cle (loc 10) (loc 12)) (cseq (P (set 24 (bin oadd (loc 11) (loc 12)))) (sha 25 20 8)) (P skip)
 
--- chain i: load its 24 signature bytes, walk it to the end, fold the end into A
-abbrev pub block : ℕ → CProg
-block i = seqs
-  [ P (set 10 (digitV i))
-  , csumStep i
-  , P (set 11 (bin oadd (bin omul (loc 5) (lit 65536)) (lit (256 * i))))
-  , P (set 25 (ixd 8 (lit (OFF_SIG + 24 * i))))
-  , P (set 26 (ixd 8 (lit (OFF_SIG + 24 * i + 8))))
-  , P (set 27 (ixd 8 (lit (OFF_SIG + 24 * i + 16))))
+-- one chain: take the low byte of the register as its digit, add 255 − digit to the checksum,
+-- shift the register right by one byte, load the chain's 24 signature bytes, walk the chain to its
+-- end, fold the end into A, step the chain counters. The block is the same for every chain.
+abbrev pub SH : ℕ
+SH = 72057594037927936
+
+abbrev pub block : CProg
+block = seqs
+  [ P (set 10 (bin omod (loc 0) (lit 256)))
+  , P (set 9 (bin oadd (loc 9) (bin osub (lit 255) (loc 10))))
+  , P (set 0 (bin oadd (bin odiv (loc 0) (lit 256)) (bin omul (bin omod (loc 1) (lit 256)) (lit SH))))
+  , P (set 1 (bin oadd (bin odiv (loc 1) (lit 256)) (bin omul (bin omod (loc 2) (lit 256)) (lit SH))))
+  , P (set 2 (bin oadd (bin odiv (loc 2) (lit 256)) (bin omul (bin omod (loc 3) (lit 256)) (lit SH))))
+  , P (set 3 (bin odiv (loc 3) (lit 256)))
+  , P (set 11 (bin oadd (bin omul (loc 5) (lit 65536)) (loc 13)))
+  , P (set 25 (ixd 8 (loc 14)))
+  , P (set 26 (ixd 8 (bin oadd (loc 14) (lit 8))))
+  , P (set 27 (ixd 8 (bin oadd (loc 14) (lit 16))))
   , cloop 255 12 stepC
   , P (set 28 (loc 32)), P (set 29 (loc 33)), P (set 30 (loc 34)), P (set 31 (loc 35))
-  , sha 32 25 7 ]
+  , sha 32 25 7
+  , P (set 13 (bin oadd (loc 13) (lit 256)))
+  , P (set 14 (bin oadd (loc 14) (lit 24))) ]
 
--- the first n chains
+-- n chains
 unfoldable pub blocks : ℕ → CProg
 blocks zero = P skip
-blocks (suc n) = cseq (blocks n) (block n)
+blocks (suc n) = cseq (blocks n) block
 
 -- ---- init: an empty program-owned 48-byte account, signed by its own key, gets its commitment
 abbrev pub initP : CProg
@@ -172,10 +174,12 @@ msgP = seqs
 
 abbrev pub verifyP : CProg
 verifyP = seqs
-  [ P (set 4 (lit 0))
+  [ P (set 9 (lit 0)), P (set 13 (lit 0)), P (set 14 (lit OFF_SIG))
   , P (set 20 (kw 0 0)), P (set 21 (kw 0 1)), P (set 22 (kw 0 2)), P (set 23 (kw 0 3))
   , P (set 32 (lit 0)), P (set 33 (lit 0)), P (set 34 (lit 0)), P (set 35 (lit 0))
-  , blocks 34
+  , blocks 32
+  , P (set 0 (loc 9))
+  , blocks 2
   , guard (bin ceq (loc 32) (dat 0 8 (lit 16))) E_BAD_SIG
   , guard (bin ceq (loc 33) (dat 0 8 (lit 24))) E_BAD_SIG
   , guard (bin ceq (loc 34) (dat 0 8 (lit 32))) E_BAD_SIG
