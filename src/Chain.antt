@@ -47,11 +47,18 @@ step-exec S e db L = go (leb (L 10) (L 12)) refl
     go true h = rw h refl
     go false h = rw h refl
 
-pub hit-keep : (S : Sha) (L : Loc) (k : ℕ) → Out k ≡ true → hitL S L k ≡ L k
+-- the locals a step leaves alone: all but 24..28
+abbrev pub Hk : ℕ → Bool
+Hk k = ltb k 24 || ltb 28 k
+
+pub out-hk : (k : ℕ) → Out k ≡ true → Hk k ≡ true
+out-hk k h = grind
+
+pub hit-keep : (S : Sha) (L : Loc) (k : ℕ) → Hk k ≡ true → hitL S L k ≡ L k
 unfolding setL
 hit-keep S L k h = grind
 
-pub step-keep : (S : Sha) (L : Loc) (k : ℕ) → Out k ≡ true → stepL S L k ≡ L k
+pub step-keep : (S : Sha) (L : Loc) (k : ℕ) → Hk k ≡ true → stepL S L k ≡ L k
 step-keep S L k h = go (leb (L 10) (L 12)) refl
   where
     go : (b : Bool) → leb (L 10) (L 12) ≡ b → stepL S L k ≡ L k
@@ -63,12 +70,12 @@ pub hit-in : (L : Loc) → vals (setL L 24 (twOf L)) 20 8 ≡ vkOf L + K256 * (t
 unfolding vals setL
 hit-in L = omega
 
-pub radix3 : (h : ℕ) → w0 h + K64 * (w1 h + K64 * (w2 h + K64 * 0)) ≡ h % K192
+pub radix3 : (h : ℕ) → w0 h + K64 * (w1 h + K64 * w2 h) ≡ h % K192
 radix3 h = omega
 
 pub hit-x : (S : Sha) (L : Loc) → xOf (hitL S L) ≡ F S (vkOf L) (twOf L) (xOf L)
 unfolding setL vals
-hit-x S L = rw (hit-in L) (radix3 (S.h (le 64 (vkOf L + K256 * (twOf L + K64 * xOf L)))))
+hit-x S L = rw (hit-in L) (radix3 _)
 
 pub hit-wd : (S : Sha) (L : Loc) → Wd (hitL S L)
 unfolding setL
@@ -114,4 +121,4 @@ chain-loop S e db (suc f) j L ej ef w =
    (λ k o. ih.3 k o ∙ kp k o), ih.4)
   where
     go-k : (k : ℕ) → Out k ≡ true → cond (eqb k 12) (wadd (stepL S L 12) 1) (stepL S L k) ≡ L k
-    go-k k o = rw ((native.Bool.eqb-eq-false_iff k 12).1 (λ z. absurd (let q = rw z at o in cc))) (step-keep S L k o)
+    go-k k o = rw ((native.Bool.eqb-eq-false_iff k 12).1 (λ z. absurd (let q = rw z at o in cc))) (step-keep S L k (out-hk k o))
