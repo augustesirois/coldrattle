@@ -1,9 +1,0 @@
--- Toolchain check: svm-antt is mounted and its sBPF compiler is in scope.
-from svm.sBPF.Prog use Prog, skip
-from std.Path use refl, ◌≡◌
-
-pub noop : Prog
-noop = skip
-
-pub noop-is-skip : noop ≡ skip
-noop-is-skip = refl
