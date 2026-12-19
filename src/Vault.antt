@@ -192,7 +192,7 @@ abbrev pub spendP : CProg
 spendP = seqs [ checksP, msgP, verifyP, effectsP ]
 
 -- ==== THE PROGRAM ====
-pub vault : CProg
+unfoldable pub vault : CProg
 vault = seqs
   [ guard (bin cle (lit 1) ixlen) E_LEN
   , cite (bin ceq (ixd 1 (lit 0)) (lit 0)) initP
