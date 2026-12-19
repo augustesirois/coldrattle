@@ -158,7 +158,11 @@ def scenario(keys: dict) -> dict:
          [vix([V, A], spend_data(amt, C[1], good))], "ok",
          {"lamports": {"vault": funded - amt, "alice": 1_000_000_000 + amt},
           "data": {"vault": vault_data(1, C[1]).hex()}})
-    step("replay the same spend", [vix([V, A], spend_data(amt, C[1], good))], {"custom": 14})
+    # the replayed data now names the stored commitment as "next": refused before the signature check
+    step("replay the same spend (refused: its next commitment is now the stored one)",
+         [vix([V, A], spend_data(amt, C[1], good))], {"custom": 13})
+    step("replay with another next commitment (refused: bad signature)",
+         [vix([V, A], spend_data(amt, C[2], good))], {"custom": 14})
     amt2 = 2_500_000_000
     step(f"spend 2.5 SOL to bob (counter 1; {hashes(1, bk, amt2, C[2])} chain hashes)",
          [vix([V, B], spend_data(amt2, C[2], spend(1, bk, amt2, C[2])))], "ok",
