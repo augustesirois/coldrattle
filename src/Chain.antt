@@ -113,7 +113,8 @@ chain-loop S e db (suc f) j L ej ef w =
   let w2 : Wd L2 = unfold setL in step-wd S L w in
   let ih = chain-loop S e db f (suc j) L2 e2 omega w2 in
   let it : iterL (λ t. execC S e stepC t) 255 12 (suc f) (db, L) ≡ iterL (λ t. execC S e stepC t) 255 12 f (db, L2) =
-    rw (ej, svm.Account.ltb-of-lt jl, step-exec S e db L) refl in
+    svm.sBPF.CorrectP.iterL-step (λ t. execC S e stepC t) 255 12 f (db, L) (rw ej (svm.Account.ltb-of-lt jl))
+    ∙ rw (step-exec S e db L) refl in
   let vk2 : vkOf L2 ≡ vkOf L = rw (kp 20 refl, kp 21 refl, kp 22 refl, kp 23 refl) refl in
   let x2 : xOf L2 ≡ cond (leb (L 10) j) (F S (vkOf L) (wadd (L 11) j) (xOf L)) (xOf L) = unfold setL in step-x S L j ej in
   (ih.0, it ∙ ih.1,
