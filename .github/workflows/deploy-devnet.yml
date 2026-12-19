@@ -84,13 +84,24 @@ jobs:
           echo "$BIN" >> "$GITHUB_PATH"
           "$BIN/solana" --version | grep -F " ${AGAVE_VERSION#v} "
       - name: Does devnet run sBPF v3 programs?
+        id: v3
         run: |
           set -o pipefail
           solana feature status --display-all --url "$RPC" --output json > "$RUNNER_TEMP/features.json"
           jq -r '.features[] | select(.description | test("sbpf|SBPF|SIMD-0189|SIMD-0178|SIMD-0179"; "")) | "\(.status)\t\(.id)\t\(.description)"' \
             "$RUNNER_TEMP/features.json" | tee "$RUNNER_TEMP/v3.txt"
           { echo "## sBPF features on devnet"; echo; echo '```'; cat "$RUNNER_TEMP/v3.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # svm-antt's ELF writer emits strict sBPF v3 only: deploy only where v3 is active
+          if jq -e '.features[] | select(.id == "BUwGLeF3Lxyfv1J1wY8biFHBB2hrk2QhbNftQf3VV3cC") | select(.status == "active")' \
+               "$RUNNER_TEMP/features.json" > /dev/null; then
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::devnet does not run sBPF v3 programs yet (feature BUwGLeF3… inactive); nothing deployed"
+            { echo; echo "**Not deployed:** the sBPF v3 feature is inactive on devnet, and the vault is a strict v3 ELF."; } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: The deploy key (runner only)
+        if: steps.v3.outputs.active == 'true'
         env:
           DEPLOYER_KEYPAIR: ${{ secrets.DEVNET_DEPLOYER_KEYPAIR }}
         run: |
@@ -112,6 +123,7 @@ jobs:
           echo "DEPLOYER=$ADDR" >> "$GITHUB_ENV"
           echo "deployer $ADDR (from the $( [ -n "$DEPLOYER_KEYPAIR" ] && echo secret || echo throwaway key ))"
       - name: Fund the deployer (devnet airdrop only if short)
+        if: steps.v3.outputs.active == 'true'
         run: |
           need=2500000000
           have=$(solana balance "$DEPLOYER" --lamports --url "$RPC" | awk '{print $1}')
@@ -124,6 +136,7 @@ jobs:
           echo "balance of $DEPLOYER: $have lamports"
           [ "$have" -ge 1500000000 ] || { echo "not enough devnet SOL to deploy" >&2; exit 1; }
       - name: Deploy
+        if: steps.v3.outputs.active == 'true'
         env:
           PROGRAM_ID_IN: ${{ inputs.program_id }}
         run: |
@@ -143,6 +156,7 @@ jobs:
           rm -f "$RUNNER_TEMP/program.json"
           echo "program $PROGRAM_ID"
       - name: Check the onchain program against the local build
+        if: steps.v3.outputs.active == 'true'
         run: |
           set -o pipefail
           solana program show "$PROGRAM_ID" --url "$RPC" --output json > "$RUNNER_TEMP/show.json"
