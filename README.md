@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/banner.png" alt="Coldrattle" width="100%"></p>
+
 # Coldrattle
 
 A quantum-safe Solana vault, proved in AnTT (the proof checker of Anthropic's [Rattle](https://github.com/anthropics/rattle)) down to the sBPF bytes it deploys.
