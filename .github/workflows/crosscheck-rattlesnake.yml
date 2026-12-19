@@ -14,7 +14,7 @@ env:
   SVM_ANTT_COMMIT: 4011cc5b4ac378bac4e167ef31785d77158c153c
   RATTLESNAKE_COMMIT: e1e64daaab56727fb781c96eefd8a75c8b6f721a
   COLDRATTLE_SHA256: d7336a3f4ef8836594ceeb8c65cec2e9fa9f86a70971b2a7001049f616b9c6e4
-  RUST_FOR_AGAVE_RUN: 1.97.0
+  RUST_FOR_AGAVE_RUN: 1.97.1
   MUTATED_RUNS: 3000
   MUTATION_SEED: 20261219
 jobs:
@@ -180,7 +180,7 @@ jobs:
         working-directory: coldrattle/tools/harness
         run: |
           cargo build --release
-          git -C "$GITHUB_WORKSPACE/coldrattle" diff --stat -- tools/harness/Cargo.lock
+          git -C "$GITHUB_WORKSPACE/coldrattle" diff -- tools/harness/Cargo.lock
       - name: Run the scenario and the mutations in LiteSVM, keeping every input
         working-directory: coldrattle
         run: |
