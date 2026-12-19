@@ -1,0 +1,50 @@
+-- The verifier phase computes the WOTS public key of cold.Wots, and a run of it that succeeds
+-- means that key is the vault's stored commitment.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Nat use zero-add
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use le, rd
+from svm.Account use Db, Res, ok, err, key, ixLen, fld
+from svm.Runtime.Pda use Sha
+from svm.sBPF.Prog use Env, Loc, PS, setL
+from cold.Lang use CProg, execC, K64
+from cold.Vault use verifyP, blocks, seqs
+from cold.Wots use K192, K256, csum, fold, wotsPk, byte, digit, chainEnd, walk, tbase, W
+from cold.Block use Pre, foldStep, regOf, aOf, W4
+from cold.Chain use vkOf
+from cold.Verify use foldR, sumR, sumR-le, foldR-lt, blocks-ok
+from cold.Inv use ok-inj, seqs-ok, gstep, sstep, nil-ok, ev-lit, ev-loc, ev-kw, ev-dat, ev-bin, ceq-t
+
+-- the signature's chains as a function of the chain number
+abbrev pub sgOf : Env → ℕ → ℕ
+sgOf e i = rd 24 e.ix.ixd (41 + 24 * i)
+
+-- ---- phase 1: chains 0..31 run on the digest's bytes
+pub phase1 : (S : Sha) (vk c : ℕ) (e : Env) (M k : ℕ) → k ≤ 32 → foldR S vk c e 0 M 0 k ≡ fold S vk c M (sgOf e) k
+unfolding foldR fold
+phase1 S vk c e M zero h = refl
+phase1 S vk c e M (suc k) h =
+  rw (zero-add k, phase1 S vk c e M k (omega h), (native.Bool.ltb-eq-true_iff k 32).1 (omega h)) refl
+
+pub sum1 : (M k : ℕ) → sumR M 0 k ≡ csum M k
+unfolding sumR csum
+sum1 M zero = refl
+sum1 M (suc k) = rw (sum1 M k) refl
+
+-- ---- phase 2: chains 32, 33 run on the checksum's two bytes
+pub phase2 : (S : Sha) (vk c : ℕ) (e : Env) (M : ℕ)
+  → foldR S vk c e 32 (csum M 32) (fold S vk c M (sgOf e) 32) 2 ≡ fold S vk c M (sgOf e) 34
+unfolding foldR fold
+phase2 S vk c e M = refl
+
+pub phases : (S : Sha) (vk c : ℕ) (e : Env) (M : ℕ)
+  → foldR S vk c e 32 (sumR M 0 32) (foldR S vk c e 0 M 0 32) 2 ≡ wotsPk S vk c M (sgOf e)
+phases S vk c e M = rw (sum1 M 32, phase1 S vk c e M 32 omega) (phase2 S vk c e M)
+
+-- a 256-bit number from its four words, as `kw` reads them
+pub kw-sum : (k : ℕ) → k < K256
+  → k / 2 ^ (64 * 0) % K64 + K64 * (k / 2 ^ (64 * 1) % K64 + K64 * (k / 2 ^ (64 * 2) % K64 + K64 * (k / 2 ^ (64 * 3) % K64))) ≡ k
+kw-sum k h = omega h
