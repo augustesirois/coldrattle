@@ -218,7 +218,7 @@ unfolding execC svm.sBPF.Prog.exec ev
 wfld-ok S e i w o v s t h =
   let b = bind-ok (ev e s.0 s.1 v) (λ x. svm.sBPF.Prog.withDb s.1 (svm.sBPF.Prog.wdata e s.0 i w o x)) t h in
   let d = withDb-inv s.1 _ t b.2 in
-  (b.0, b.1, rw (wdata-inv e s.0 i w o b.0 d.0 d.1) d.2)
+  (b.0, b.1, d.2 ∙ ap (λ z. (z, s.1)) (wdata-inv e s.0 i w o b.0 d.0 d.1))
 
 pub wkey-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (i o : ℕ) (r : KRef) (s t : PS) → execC S e (prim (svm.sBPF.Prog.wkey i o r)) s ≡ ok t
   → (y : ℕ) × (kref e s.0 r ≡ ok y) × (t ≡ (svm.Account.put 32 s.0 (key e.ix i) o y, s.1))
@@ -226,7 +226,7 @@ unfolding execC svm.sBPF.Prog.exec
 wkey-ok S e i o r s t h =
   let b = bind-ok (kref e s.0 r) (λ y. svm.sBPF.Prog.withDb s.1 (svm.sBPF.Prog.wdata e s.0 i 32 o y)) t h in
   let d = withDb-inv s.1 _ t b.2 in
-  (b.0, b.1, rw (wdata-inv e s.0 i 32 o b.0 d.0 d.1) d.2)
+  (b.0, b.1, d.2 ∙ ap (λ z. (z, s.1)) (wdata-inv e s.0 i 32 o b.0 d.0 d.1))
 
 pub wlam-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (i : ℕ) (v : Val) (s t : PS) → execC S e (prim (svm.sBPF.Prog.wlam i v)) s ≡ ok t
   → (x : ℕ) × (ev e s.0 s.1 v ≡ ok x)
