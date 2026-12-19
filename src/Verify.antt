@@ -42,10 +42,10 @@ pub blocks-ok : (S : Sha) (e : Env) (db : Db) (c vk n R s A k : ℕ) (L : Loc) �
   → s + 255 * k < K64 → A < K256 → Pre e c vk n R s A L
   → (L2 : Loc) × (execC S e (blocks k) (db, L) ≡ ok (db, L2))
     × Pre e c vk (n + k) (R / 256 ^ k) (sumR R s k) (foldR S vk c e n R A k) L2
-unfolding blocks execC foldR sumR
+unfolding blocks execC foldR sumR svm.sBPF.Prog.exec
 blocks-ok S e db c vk n R s A zero L eix nk sk al p = (L, refl, rw (add-zero n, native.Nat.pow-zero 256, native.Nat.div-one R) p)
 blocks-ok S e db c vk n R s A (suc k) L eix nk sk al p =
   let ih = blocks-ok S e db c vk n R s A k L eix (omega nk) (omega sk) al p in
   let b = block-ok S e db c vk (n + k) (R / 256 ^ k) (sumR R s k) (foldR S vk c e n R A k) ih.0 eix (omega nk)
             (omega (sk, sumR-le R s k)) (foldR-lt S vk c e n R A k al) ih.2 in
-  (b.0, rw ih.1 b.1, rw (div-pow R k, let q : suc (n + k) ≡ n + suc k = omega in q) b.2)
+  (b.0, rw ih.1 b.1, rw (← div-pow R k, let q : n + suc k ≡ suc (n + k) = omega in q) b.2)
