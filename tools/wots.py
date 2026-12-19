@@ -15,9 +15,15 @@ is the vault counter the key is for. THE TEST SEED IS PUBLIC: never hold real fu
 
   wots.py scenario KEYS.json   print the LiteSVM test scenario (KEYS.json from `coldrattle-harness keys`)
   wots.py selftest             check sign/verify round trips and print a test vector
+
+With the seed taken from $COLDRATTLE_WOTS_SEED (64 hex chars, never on the command line):
+  wots.py commit VAULT K                          print the commitment for counter K (hex)
+  wots.py spend VAULT K RECIPIENT AMOUNT NEXT     print JSON: the spend instruction data and its digest
+VAULT, RECIPIENT and NEXT are 32-byte hex strings. Used by tools/edgenet/demo.mjs.
 """
 import hashlib
 import json
+import os
 import sys
 
 TAG = b"coldrat1"
@@ -202,10 +208,40 @@ def selftest():
     print("selftest ok; worst case chain hashes:", 32 * W + (W - (32 * W & 255)) + (W - (32 * W >> 8)))
 
 
+def env_seed() -> bytes:
+    seed = bytes.fromhex(os.environ.get("COLDRATTLE_WOTS_SEED", ""))
+    if len(seed) != 32:
+        sys.exit("COLDRATTLE_WOTS_SEED must be 32 bytes of hex")
+    return seed
+
+
+def h32(s: str) -> bytes:
+    b = bytes.fromhex(s)
+    if len(b) != 32:
+        sys.exit(f"expected 32 bytes of hex, got {len(b)}")
+    return b
+
+
+def cli_spend(vk: bytes, k: int, recip: bytes, amount: int, nxt: bytes) -> dict:
+    seed = env_seed()
+    m = digest(vk, recip, amount, nxt, k)
+    sig = sign(seed, vk, k, m)
+    # the signature must verify against the key's commitment, as the program checks it
+    assert verify_pk(vk, k, m, sig) == commitment(seed, vk, k)
+    data = spend_data(amount, nxt, sig)
+    assert len(data) == 857
+    return {"digest": m.hex(), "chain_hashes": verifier_hashes(m), "data": data.hex()}
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["scenario"]:
         print(json.dumps(scenario(json.load(open(sys.argv[2]))), indent=1))
     elif sys.argv[1:2] == ["selftest"]:
         selftest()
+    elif sys.argv[1:2] == ["commit"] and len(sys.argv) == 4:
+        print(commitment(env_seed(), h32(sys.argv[2]), int(sys.argv[3])).hex())
+    elif sys.argv[1:2] == ["spend"] and len(sys.argv) == 7:
+        a = sys.argv
+        print(json.dumps(cli_spend(h32(a[2]), int(a[3]), h32(a[4]), int(a[5]), h32(a[6]))))
     else:
         sys.exit(__doc__)
