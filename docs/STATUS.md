@@ -15,7 +15,7 @@ Last updated 2026-12-19.
 | T2: proved `cpi` statement, SOL vault unchanged | done | `cold.CpiBlock.cp-cpi`, `cold.CompileC.compileT-ok`; `coldrattle.so` still `d7336a3f…c6e4` |
 | T3: token vault program, ELF, LiteSVM with real SPL mints | done | `src/TokVault.antt`, `src/TokElf.antt`; 57 of 57 steps; `coldtokens.so` sha256 `5446ad21…c695` |
 | T4: token vault certificate and rules, no holes, no axioms | done | `cold.TokCert.coldtokens`, `cold.TokRules.rule-T-a-signature` … `rule-T-g-init-lamports` (302 declarations admitted, 0 not) |
-| T5: token vault on Edgenet | waiting for the go-ahead | |
+| T5: token vault on Edgenet | done (Edgenet is wiped around 2026-12-24) | `deploy-edgenet.yml` with program coldtokens, run 50487594083; program `DLSGZXT4…T8zV`; `evidence/edgenet/TOKENS.md` |
 
 Green runs on commit `9851a41`:
 

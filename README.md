@@ -103,6 +103,8 @@ The design, every theorem and the full trusted base are in [`docs/TOKENS.md`](do
 
 Coldrattle is deployed on [Edgenet](https://edgenet.solana.com), a Solana test network that runs sBPF v3, at `HmG7PP338D3NUQJ2oZkiGgtdH6onGAZgxoEFadWBT8up`. The onchain bytes have the sha256 above. In the same run, a real vault was created, initialized and funded, then paid out twice with WOTS signatures, and a replayed spend was refused. A throwaway ML-DSA-44 key (a SIMD-0759 typed signer) paid for and signed every transaction, the deploy included. The vault's own ed25519 key signed only create and init; the funds left the vault only on WOTS signatures. The program ID, every txid, the compute units and the balances are in [`evidence/edgenet/README.md`](evidence/edgenet/README.md). The workflow is `.github/workflows/deploy-edgenet.yml`.
 
+The token vault is deployed next to it at `DLSGZXT4NpT1SWVp7579VxQFSiw2bwDRhV9QPtH8T8zV` (onchain bytes = the `coldtokens.so` sha256 above). A live run made a test mint, deposited 600 tokens into a vault, paid out 100 and 250 tokens on WOTS signatures through the Token program, and refused a replay: [`evidence/edgenet/TOKENS.md`](evidence/edgenet/TOKENS.md).
+
 Edgenet SOL comes from airdrops, and the network is expected to be wiped around 2026-12-24. Devnet and mainnet do not run sBPF v3 programs yet.
 
 ## Check it yourself
@@ -129,8 +131,8 @@ antt nf --whole src/TokElf.antt tokElf       # the token vault's bytes
 | `src/Elf.antt` | the deployable file |
 | `src/CpiBlock.antt` | the proved `cpi` statement (`HostCpi`) |
 | `src/TokVault.antt`, `TokSpend.antt`, `TokRules.antt`, `TokCert.antt`, `TokElf.antt` | the token vault: program, spend, rules, certificate, file |
-| `tools/` | ELF emitter, WOTS reference (Python), LiteSVM harness (Rust), Edgenet demo (`tools/edgenet/demo.mjs`) |
-| `evidence/edgenet/` | the Edgenet deployment and live vault: IDs, txids, compute units, balances |
+| `tools/` | ELF emitter, WOTS reference (Python), LiteSVM harness (Rust), Edgenet demos (`tools/edgenet/demo.mjs`, `demo-tokens.mjs`) |
+| `evidence/edgenet/` | the Edgenet deployments and live vaults (SOL: README.md, tokens: TOKENS.md): IDs, txids, compute units, balances |
 
 ## Credits
 
