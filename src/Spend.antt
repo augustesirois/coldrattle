@@ -1,0 +1,70 @@
+-- What a successful spend implies, read off the program step by step (cold.Inv).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd
+from svm.Account use Db, Res, ok, err, bind, key, nAccs, ixLen, fld, isWritable
+from svm.sBPF.Isa use wsub
+from svm.sBPF.Prog use Env, Loc, PS, setL, Val, Op, ev, kref, binop, b2n, ceq, cne, cle
+from cold.Lang use CProg, execC
+from cold.Vault use checksP, MAGIC, RENT, UMAX
+from cold.Inv use gstep, sstep, nil-ok, ev-bin, ev-lit, ev-loc, ev-ixlen, ev-nacc, ev-ixd, ev-dat, ev-dlen, ev-lam, ev-writable,
+  ev-keq, kref-key, kref-owner, kref-prog, kref-fld, kref-ixd, ceq-t, cne-t, cle-t, b2n-nz, b2n-z
+
+-- a comparison guard that passed
+pub gcmp : (e : Env) (db : Db) (L : Loc) (op : Op) (a b : Val) (x : ℕ) → ev e db L (svm.sBPF.Prog.bin op a b) ≡ ok x → eqb x 0 ≡ false
+  → (y : ℕ) × (z : ℕ) × (ev e db L a ≡ ok y) × (ev e db L b ≡ ok z) × (eqb (binop op y z) 0 ≡ false)
+gcmp e db L op a b x h nz = let q = ev-bin e db L op a b x h in (q.0, q.1, q.2, q.3, rw (← q.4) nz)
+
+-- the account facts a spend's checks establish
+abbrev pub Checks : Env → Db → Type 0
+Checks e db = (ixLen e.ix ≡ 857) × (2 ≤ nAccs e.ix)
+  × ((db (key e.ix 0)).owner ≡ e.ix.prog)
+  × (native.List.length (db (key e.ix 0)).bytes ≡ 48)
+  × (fld 8 db (key e.ix 0) 0 ≡ MAGIC)
+  × (isWritable e.ix 0 ≡ true) × (isWritable e.ix 1 ≡ true)
+  × (eqb (key e.ix 0) (key e.ix 1) ≡ false)
+  × ((fld 8 db (key e.ix 0) 8 ≡ UMAX) → (x : Type 0) → x)
+  × (rd 8 e.ix.ixd 1 ≤ (db (key e.ix 0)).lamports)
+  × (RENT ≤ wsub (db (key e.ix 0)).lamports (rd 8 e.ix.ixd 1))
+  × (rd 8 e.ix.ixd 1 ≤ wsub UMAX (db (key e.ix 1)).lamports)
+  × (eqb (rd 32 e.ix.ixd 9) (fld 32 db (key e.ix 0) 16) ≡ false)
+
+-- the locals after the checks: 5 counter, 6 amount, 7 and 8 the two balances
+abbrev pub Lc : Env → Db → Loc → Loc
+Lc e db L = setL (setL (setL (setL L 5 (fld 8 db (key e.ix 0) 8)) 6 (rd 8 e.ix.ixd 1)) 7 (db (key e.ix 0)).lamports) 8 (db (key e.ix 1)).lamports
+
+pub checks-ok : (S : svm.Runtime.Pda.Sha) (e : Env) (db : Db) (L : Loc) (t : PS) → execC S e checksP (db, L) ≡ ok t
+  → Checks e db × (t ≡ (db, Lc e db L))
+unfolding setL
+checks-ok S e db L t h =
+  let g1 = gstep S e _ _ _ _ _ h in
+  let c1 = gcmp e db L _ _ _ g1.0 g1.1 g1.2 in
+  let f1 : ixLen e.ix ≡ 857 = sym (ev-ixlen e db L c1.0 c1.2) ∙ ceq-t _ _ c1.4 ∙ ev-lit e db L _ c1.1 c1.3 in
+  let g2 = gstep S e _ _ _ _ _ g1.3 in
+  let c2 = gcmp e db L _ _ _ g2.0 g2.1 g2.2 in
+  let f2 : 2 ≤ nAccs e.ix = rw (← ev-lit e db L _ c2.0 c2.2, ← ev-nacc e db L c2.1 c2.3) (cle-t _ _ c2.4) in
+  let g3 = gstep S e _ _ _ _ _ g2.3 in
+  let k3 = ev-keq e db L _ _ g3.0 g3.1 in
+  let f3 : (db (key e.ix 0)).owner ≡ e.ix.prog =
+    sym (kref-owner e db 0 k3.0 k3.2).1 ∙ (native.Bool.eqb-eq-true_iff _ _).0 (b2n-nz _ (rw (← k3.4) g3.2)) ∙ kref-prog e db k3.1 k3.3 in
+  let g4 = gstep S e _ _ _ _ _ g3.3 in
+  let c4 = gcmp e db L _ _ _ g4.0 g4.1 g4.2 in
+  let f4 = sym (ev-dlen e db L 0 c4.0 c4.2).1 ∙ ceq-t _ _ c4.4 ∙ ev-lit e db L _ c4.1 c4.3 in
+  let g5 = gstep S e _ _ _ _ _ g4.3 in
+  let c5 = gcmp e db L _ _ _ g5.0 g5.1 g5.2 in
+  let f5 = sym (ev-dat e db L 0 8 0 c5.0 c5.2).2 ∙ ceq-t _ _ c5.4 ∙ ev-lit e db L _ c5.1 c5.3 in
+  let g6 = gstep S e _ _ _ _ _ g5.3 in
+  let f6 = b2n-nz _ (rw (← (ev-writable e db L 0 g6.0 g6.1).1) g6.2) in
+  let g7 = gstep S e _ _ _ _ _ g6.3 in
+  let f7 = b2n-nz _ (rw (← (ev-writable e db L 1 g7.0 g7.1).1) g7.2) in
+  let g8 = gstep S e _ _ _ _ _ g7.3 in
+  let c8 = gcmp e db L _ _ _ g8.0 g8.1 g8.2 in
+  let k8 = ev-keq e db L _ _ c8.0 c8.2 in
+  let z8 : c8.0 ≡ 0 = ceq-t _ _ c8.4 ∙ ev-lit e db L _ c8.1 c8.3 in
+  let f8 = rw ((kref-key e db 0 k8.0 k8.2).1, (kref-key e db 1 k8.1 k8.3).1) (b2n-z _ (sym k8.4 ∙ z8)) in
+  let s9 = sstep S e _ _ _ _ _ g8.3 in
+  let e9 = (ev-dat e db L 0 8 8 s9.0 s9.1).2 in
+  ?rest

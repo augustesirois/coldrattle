@@ -9,3 +9,4 @@ pub mod Chain
 pub mod Block
 pub mod Verify
 pub mod Inv
+pub mod Spend
