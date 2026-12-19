@@ -10,8 +10,10 @@ r = subprocess.run([antt, "nf", "--whole", "src/Elf.antt", "coldElf"], capture_o
 if r.returncode != 0:
     sys.exit(f"antt nf failed ({r.returncode}):\n{r.stderr[-4000:]}{r.stdout[-4000:]}")
 toks = r.stdout.replace("\n", " ").split("∷")
-if toks[-1].strip() != "[]":
-    sys.exit(f"coldElf is not a closed list of numbers: ...{r.stdout[-300:]}")
+bad = [i for i, t in enumerate(toks[:-1]) if not t.strip().isdigit()]
+if toks[-1].strip() != "[]" or bad:
+    j = bad[0] if bad else len(toks) - 1
+    sys.exit(f"coldElf is not a closed list of numbers; element {j} of {len(toks)}:\n{toks[j][:3000]}")
 data = bytes(int(t) for t in toks[:-1])
 with open(out, "wb") as f:
     f.write(data)
