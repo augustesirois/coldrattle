@@ -11,11 +11,20 @@
 #   the throwaway key stays the authority and is deleted, so the program can never be upgraded.
 # - program_id: leave empty to deploy a new program; give an existing deployment to only verify it
 #   and run the demo again.
+# - program: coldrattle (the SOL vault, tools/edgenet/demo.mjs) or coldtokens (the token vault,
+#   docs/TOKENS.md, tools/edgenet/demo-tokens.mjs: a test mint, a deposit, token spends, a refused replay).
+#   Each is built from the proved source and its sha256 must equal the one README.md gives for it.
 # Every ${{ }} input is passed through env:, never pasted into a run script.
 name: deploy-edgenet
 on:
   workflow_dispatch:
     inputs:
+      program:
+        description: "which program: coldrattle (SOL vault) or coldtokens (token vault)"
+        required: true
+        default: coldrattle
+        type: choice
+        options: [coldrattle, coldtokens]
       upgrade_authority:
         description: "PUBLIC base58 address that receives the upgrade authority (empty: none, the program is frozen)"
         required: false
@@ -42,8 +51,6 @@ env:
   CURBLINE_REPO: augustesirois/curbline
   CURBLINE_COMMIT: 85f9c037dffae121890f980f45641b69f59f33c5
   RPC: https://edgenet.solana.com
-  # program id = createWithSeed(deployer, SEED, loader v3); buffers use "<seed>-buf-N"
-  SEED: coldrattle
 defaults:
   run:
     shell: bash --noprofile --norc -euo pipefail {0}
@@ -57,7 +64,11 @@ jobs:
           AUTH: ${{ inputs.upgrade_authority }}
           AUTH_CONFIRM: ${{ inputs.upgrade_authority_confirm }}
           PROGRAM_ID_IN: ${{ inputs.program_id }}
+          PROGRAM_IN: ${{ inputs.program }}
         run: |
+          case "$PROGRAM_IN" in coldrattle|coldtokens) ;; *) echo "program must be coldrattle or coldtokens" >&2; exit 1 ;; esac
+          # program id = createWithSeed(deployer, SEED, loader v3); buffers use "<seed>-buf-N"
+          { echo "PROGRAM=$PROGRAM_IN"; echo "SEED=$PROGRAM_IN"; } >> "$GITHUB_ENV"
           b58='^[1-9A-HJ-NP-Za-km-z]{32,44}$'
           [ "$AUTH" = "$AUTH_CONFIRM" ] || { echo "upgrade_authority and upgrade_authority_confirm differ" >&2; exit 1; }
           if [ -n "$AUTH" ]; then
@@ -101,15 +112,20 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           cargo build --release -p antt -p antt-core
-      - name: Emit the vault ELF from the source and check its sha256 against README.md
+      - name: Emit the program ELF from the source and check its sha256 against README.md
         working-directory: coldrattle
         run: |
           export ANTT="$GITHUB_WORKSPACE/rattle-src/antt/target/release/antt"
           export ANTT_CACHE_DIR="$RUNNER_TEMP/antt-cache"
-          SO="$RUNNER_TEMP/coldrattle.so"
-          python3 tools/emit "$SO"
+          SO="$RUNNER_TEMP/$PROGRAM.so"
+          if [ "$PROGRAM" = coldtokens ]; then
+            python3 tools/emit "$SO" src/TokElf.antt tokElf
+            WANT=$(grep -F '`coldtokens.so`' README.md | grep -oE 'sha256 `[0-9a-f]{64}`' | head -1 | grep -oE '[0-9a-f]{64}')
+          else
+            python3 tools/emit "$SO"
+            WANT=$(grep -oE 'sha256 `[0-9a-f]{64}`' README.md | head -1 | grep -oE '[0-9a-f]{64}')
+          fi
           SHA=$(sha256sum "$SO" | cut -d' ' -f1)
-          WANT=$(grep -oE 'sha256 `[0-9a-f]{64}`' README.md | head -1 | grep -oE '[0-9a-f]{64}')
           echo "built $SHA, README $WANT"
           [ -n "$WANT" ] && [ "$SHA" = "$WANT" ] || { echo "the built ELF's sha256 is not the one in README.md" >&2; exit 1; }
           { echo "SO=$SO"; echo "ELF_SHA256=$SHA"; echo "ELF_BYTES=$(stat -c %s "$SO")"; } >> "$GITHUB_ENV"
@@ -288,15 +304,16 @@ jobs:
           EOF
           cat "$RUNNER_TEMP/pdcheck.json"
 
-      - name: Live demo (create, init, deposit, WOTS spend, refused replay, second spend)
+      - name: Live demo (create, init, deposit, WOTS spend, refused replay, second spend; tokens for coldtokens)
         working-directory: coldrattle
         env:
           PAYER_KS: ${{ runner.temp }}/keys/payer.json
         run: |
           source "$RUNNER_TEMP/lib.sh"
           fund "$PAYER" 7000000000
+          if [ "$PROGRAM" = coldtokens ]; then DEMO=tools/edgenet/demo-tokens.mjs; else DEMO=tools/edgenet/demo.mjs; fi
           PAYER="$PAYER_KS" WOTS=tools/wots.py OUT_JSON="$RUNNER_TEMP/demo.json" OUT_MD="$RUNNER_TEMP/demo.md" \
-            node tools/edgenet/demo.mjs
+            node "$DEMO"
 
       - name: Job summary
         if: always()
@@ -305,7 +322,7 @@ jobs:
           PDC="$RUNNER_TEMP/pdcheck.json"
           RUN="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           {
-            echo "## Coldrattle on Edgenet"
+            echo "## Coldrattle on Edgenet: ${PROGRAM:-?}"
             echo
             echo "| | |"
             echo "|---|---|"
@@ -322,7 +339,7 @@ jobs:
               echo "| last deploy slot | $(jq -r .lastDeploySlot "$INFO") |"
             fi
             echo "| deployer / payer | \`${PAYER:-?}\` (ML-DSA-44 typed signer, throwaway) |"
-            echo "| local .so sha256 | \`${ELF_SHA256:-?}\` (${ELF_BYTES:-?} bytes, equals README.md) |"
+            echo "| local ${PROGRAM:-?}.so sha256 | \`${ELF_SHA256:-?}\` (${ELF_BYTES:-?} bytes, equals README.md) |"
             if [ -f "$PDC" ]; then
               echo "| onchain sha256 (ProgramData after the 45-byte header, first ${ELF_BYTES} bytes) | \`$(jq -r .onchainSha256 "$PDC")\` |"
               echo "| padding after the program | $(jq -r .paddingBytes "$PDC") bytes, $(jq -r .nonzeroPadding "$PDC") nonzero |"

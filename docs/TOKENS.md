@@ -75,7 +75,7 @@ If the Token program refuses (wrong mint, the source is not owned by the authori
 
 **The wallet must use a different WOTS seed for each vault.** At digit 0 a WOTS signature reveals the chain's secret start value, which does not depend on the vault. Two vaults built from the same seed would leak each other's keys.
 
-**Transaction size.** A token spend lists 6 accounts plus the fee payer and the compute-budget program. As a legacy transaction it is about 1,265 bytes, over the 1,232-byte limit. On Edgenet the v2 transaction format (up to 4,096 bytes) is used, as for the SOL vault. On clusters with only the old formats, a client would put the Token program, the mint and the compute-budget program in an address lookup table (a v0 transaction).
+**Transaction size.** A token spend lists 6 accounts plus the fee payer and the compute-budget program. As a legacy transaction it is about 1,265 bytes, over the 1,232-byte limit. On Edgenet the larger v2 transaction format is used, as for the SOL vault (there an ML-DSA-44 fee payer's signature alone takes 3,734 bytes). On clusters with only the old formats, a client would put the Token program, the mint and the compute-budget program in an address lookup table (a v0 transaction).
 
 ## What is proved
 
@@ -121,7 +121,7 @@ The compiler theorem's failure case gets a third outcome, "faulted" (the transac
 ## Tests
 
 * LiteSVM, in CI (`build.yml`, `tools/wots.py scenario-tokens`, `tools/harness`): 57 steps on real SPL mints (a 6-decimal "usdc" and a 9-decimal "other"), loaded with LiteSVM's own Token program. Init, a wrong init length, re-init; SPL deposits to the authority's token accounts; token spends of both mints from one vault, a zero-amount spend; a flipped signature bit, a changed amount / destination / mint / source / next commitment, another key's signature and a SOL-vault signature over the same fields, all refused by the signature check (error 14); Token-2022 and a fake token program refused (15); source = destination, key reuse, a wrong length, a read-only source, 5 accounts, a vault of another program; a wrong authority refused by the runtime (`PrivilegeEscalation`); the Token program's own refusals (wrong owner, insufficient funds, wrong mint); replays refused; then 24 random spends (seed 20261219) checked against the Python reference model. The SOL vault's 24-step scenario still runs unchanged on its unchanged ELF.
-* Numbers: `coldtokens.so` is 83,776 bytes, sha256 `5446ad216fcf9db168f0e1d597c20596e47b228e4f297bf6176e9be8658ec695`. A token spend is 1,265 bytes as a legacy transaction (the harness allows 4,096, the v2 format) and uses about 0.70–0.83 M compute units, like a SOL spend (the verifier dominates).
+* Numbers: `coldtokens.so` is 83,776 bytes, sha256 `5446ad216fcf9db168f0e1d597c20596e47b228e4f297bf6176e9be8658ec695`. A token spend is 1,265 bytes as a legacy transaction (the harness allows it up to 4,096 bytes, the size of the newer transaction formats) and uses about 0.70–0.83 M compute units, like a SOL spend (the verifier dominates).
 * Edgenet: not yet deployed (it needs the user's go-ahead).
 
 ## Out of scope
